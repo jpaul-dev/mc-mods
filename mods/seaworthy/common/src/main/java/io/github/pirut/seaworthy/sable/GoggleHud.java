@@ -17,7 +17,7 @@ import java.util.Locale;
 /**
  * Wearing Create's Engineer's Goggles and looking at a ship shows how flooded it is. Only ever loaded on the client.
  *
- * <p>Pumps aren't shown: only the server knows which are running ({@code /seaworthy status} says).
+ * Uses the same server readings as the status command.
  */
 public final class GoggleHud {
     private static final ResourceLocation GOGGLES = ResourceLocation.fromNamespaceAndPath("create", "goggles");
@@ -51,7 +51,8 @@ public final class GoggleHud {
         }
         int width = 0;
         for (Line line : lines) width = Math.max(width, mc.font.width(line.text));
-        int x = graphics.guiWidth() / 2 + 12, y = graphics.guiHeight() / 2 - lines.size() * 5;
+        int x = Math.max(4, Math.min(graphics.guiWidth() / 2 + 12, graphics.guiWidth() - width - 4));
+        int y = graphics.guiHeight() / 2 - lines.size() * 5;
         graphics.fill(x - 3, y - 3, x + width + 3, y + lines.size() * 10 + 1, BACKGROUND);
         for (Line line : lines) {
             graphics.drawString(mc.font, line.text, x, y, line.colour);
@@ -89,7 +90,11 @@ public final class GoggleHud {
             }
             String leaks = c.leaks() == 0 ? "" : c.leaks() == 1 ? ", 1 leak" : ", " + c.leaks() + " leaks";
             String text = String.format(Locale.ROOT, "%d: %.0f%% flooded%s", n++, 100 * c.volume() / c.size(), leaks);
-            out.add(new Line(text, c.leaks() > 0 || c.volume() >= 1 ? WARNING : TEXT));
+            if (c.pumps() > 0) text += c.pumps() == 1 ? ", 1 pump" : ", " + c.pumps() + " pumps";
+            if (Math.abs(c.rate()) >= .005) text += String.format(Locale.ROOT, "  %+.2f m³/s", c.rate());
+            int colour = c.rate() > .005 ? WARNING : c.rate() < -.005 ? 0xFF80E6B3
+                    : c.leaks() > 0 || c.volume() > 0 ? 0xFFFFCC75 : TEXT;
+            out.add(new Line(text, colour));
         }
         return out;
     }

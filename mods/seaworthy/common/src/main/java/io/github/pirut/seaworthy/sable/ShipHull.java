@@ -12,6 +12,9 @@ import io.github.pirut.seaworthy.SeaworthyConfig;
 import io.github.pirut.seaworthy.hull.Breach;
 import io.github.pirut.seaworthy.hull.Compartment;
 import io.github.pirut.seaworthy.hull.Flooding;
+import io.github.pirut.seaworthy.hull.FloodTransfer;
+import io.github.pirut.seaworthy.hull.WaterPlane;
+import io.github.pirut.seaworthy.net.FloodSyncPayload.Reading;
 import io.github.pirut.seaworthy.hull.HullAnalysis;
 import io.github.pirut.seaworthy.hull.HullGrid;
 import io.github.pirut.seaworthy.hull.Lumps;
@@ -58,10 +61,7 @@ final class ShipHull {
     private static final double DISCHARGE = 0.6;
     /** The water is written to the level's saved data this often (ticks), and when the ship unloads. */
     private static final int SAVE_INTERVAL = 100;
-    /** How far the world's up can move (about 2 degrees) before the water is laid flat again. */
-    private static final double RELEVEL = 0.035;
-    /** Compartments bigger than this stay in level layers, to keep regathering them cheap. */
-    private static final int MAX_TILTED_CELLS = 200_000;
+    private static final double RELEVEL = .01;
     private static final int LEAK_INTERVAL = 5;
     private static final int LEAK_SOUND_INTERVAL = 40;
     /** Holes looked at, and holes shown, per compartment per interval, so a shattered hull can't flood the screen. */
@@ -86,28 +86,24 @@ final class ShipHull {
     private boolean failed;
 
     private final List<WaterOcclusionRegion> regions = new ArrayList<>();
-    private int[] regionWet = new int[0];
-    private long lastRegionBuild = Long.MIN_VALUE / 2;
-    private boolean regionsStale;
-
-    /** On the player's game: where to draw the top of the water in each compartment. */
-    private Flooding.Surface[] surfaces = new Flooding.Surface[0];
-
-    private double[] lumpVolume = new double[0];
-    private long lastLumpBuild = Long.MIN_VALUE / 2;
-    private boolean lumpsStale;
-    private final Vector3d lumpUp = new Vector3d(0, 1, 0);
-    private int[] pumpsRunning = new int[0];
-
-    private float[] sent = new float[0];
+    private java.util.BitSet flooded = new java.util.BitSet();
+    private double[] lastVolumes = new double[0];
+    private WaterPlane.Up lastUp = WaterPlane.Up.LEVEL;
+    private long lastBuild;
+    private boolean stale;
+    private int[] pumpsRunning = new int[0], leaks = new int[0];
+    private double[] rates = new double[0];
+    private List<Reading> sent = List.of();
     private long lastSync;
+    private int[][] surfaces = new int[0][];
+    private double[] heights = new double[0];
 
     /** Read by the physics tick. */
     private volatile Buoyancy.Sample sample = Buoyancy.Sample.NONE;
     private Lumps lumps = Lumps.NONE;
     private @Nullable SeaWake wake;
 
-    private record Scan(HullSnapshot snapshot, HullAnalysis.Result result, double[] volume, double[][] centres) {
+    private record Scan(HullSnapshot snapshot, HullAnalysis.Result result, double[] volume) {
         HullGrid grid() {
             return snapshot.grid();
         }
@@ -174,9 +170,7 @@ final class ShipHull {
                 int holeWidth = config.maxHoleWidth();
                 pending = CompletableFuture.supplyAsync(() -> {
                     HullAnalysis.Result result = HullAnalysis.analyze(snapshot.grid(), holeWidth);
-                    double[][] centres = new double[result.compartments().size()][];
-                    for (int k = 0; k < centres.length; k++) centres[k] = Flooding.centre(snapshot.grid(), result.compartments().get(k));
-                    return new Scan(snapshot, result, new double[centres.length], centres);
+                    return new Scan(snapshot, result, new double[result.compartments().size()]);
                 }, ANALYSIS);
             }
         }
@@ -184,31 +178,25 @@ final class ShipHull {
         Scan s = scan;
         if (s == null) return;
 
-        if (config.flooding() && now % FLOOD_INTERVAL == phase) {
-            flood(s, config, FLOOD_INTERVAL / 20.0);
-            if (!client) pumpOut(s, config, FLOOD_INTERVAL / 20.0);
+        if (!client && now % FLOOD_INTERVAL == phase) {
+            double seconds = FLOOD_INTERVAL / 20.0;
+            double[] before = s.volume().clone();
+            if (config.flooding()) flood(s, config, seconds);
+            pumpOut(s, config, seconds);
+            for (int k = 0; k < rates.length; k++) rates[k] = (s.volume()[k] - before[k]) / seconds;
         }
-
         if (client) leakEffects(s, now);
-        long cooldown = s.grid().volume() > 2_000_000 ? 40 : 10;
-        if (regionsStale || wetChanged(s)) {
-            if (regionsStale || now - lastRegionBuild >= cooldown) {
-                rebuild(s, config);
-                lastRegionBuild = now;
-                regionsStale = false;
-            }
-        }
-
-        if (!client && (lumpsStale || (lumpsChanged(s) && now - lastLumpBuild >= cooldown))) {
-            rebuildLumps(s, config);
-            lastLumpBuild = now;
-            lumpsStale = false;
+        int cooldown = s.grid().volume() > 2_000_000 ? 20 : s.grid().volume() > 200_000 ? 8 : 2;
+        if (stale || (now - lastBuild >= cooldown && changed(s))) {
+            rebuild(s, config);
+            lastBuild = now;
+            stale = false;
         }
 
         if (!client) {
             if (wake != null && wake.run((ServerLevel) level)) wake = null;
             sample = Buoyancy.sample(subLevel, s.origin(), lumps, probe, config);
-            if (now - lastSync >= 10) sync(s, now);
+            if (now % FLOOD_INTERVAL == phase) sync(s, now);
             if (now % SAVE_INTERVAL == phase % SAVE_INTERVAL) saveWater(s);
         }
     }
@@ -227,24 +215,17 @@ final class ShipHull {
             restoreWater(server, next);
         }
         if (old != null) {
-            HullGrid og = old.grid(), ng = next.grid();
             BlockPos shift = old.origin().subtract(next.origin());
-            float[] wet = new float[og.volume()];
-            for (int k = 0; k < old.result().compartments().size(); k++) {
-                Compartment c = old.result().compartments().get(k);
-                Flooding.wetness(c, old.volume()[k], wet);
-                for (int i : c.cells()) {
-                    if (wet[i] <= 0) continue;
-                    int x = og.x(i) + shift.getX(), y = og.y(i) + shift.getY(), z = og.z(i) + shift.getZ();
-                    if (!ng.inBounds(x, y, z)) continue;
-                    int comp = next.result().compartmentOf()[ng.index(x, y, z)];
-                    if (comp >= 0) next.volume()[comp] += wet[i];
-                }
-            }
+            FloodTransfer.remap(old.result(), old.volume(), next.result(), next.volume(),
+                    shift.getX(), shift.getY(), shift.getZ(), worldUp());
         }
         scan = next;
-        regionsStale = true;
-        lumpsStale = true;
+        int n = next.volume().length;
+        rates = new double[n];
+        pumpsRunning = new int[n];
+        leaks = new int[n];
+        sent = List.of();
+        stale = true;
     }
 
     /** Each compartment's anchor cell, relative to the ship's bounds: what its saved water is filed under. */
@@ -267,7 +248,9 @@ final class ShipHull {
         List<Compartment> compartments = next.result().compartments();
         for (int k = 0; k < keys.length; k++) {
             Float volume = saved.get(keys[k]);
-            if (volume != null) next.volume()[k] = Math.min(compartments.get(k).size(), volume);
+            if (volume != null && Float.isFinite(volume)) {
+                next.volume()[k] = Math.clamp((double) volume, 0, compartments.get(k).capacity());
+            }
         }
     }
 
@@ -282,14 +265,14 @@ final class ShipHull {
     private void pumpOut(Scan s, SeaworthyConfig config, double seconds) {
         if (pumpsRunning.length != s.volume().length) pumpsRunning = new int[s.volume().length];
         java.util.Arrays.fill(pumpsRunning, 0);
-        if (s.snapshot().pumps().length == 0) return;
+        if (s.snapshot().pumps().length == 0 || config.pumpRate() <= 0) return;
         HullGrid g = s.grid();
         BlockPos o = s.origin();
         int[] compartmentOf = s.result().compartmentOf();
         for (long packed : s.snapshot().pumps()) {
             BlockPos pos = BlockPos.of(packed);
             float speed = CreateCompat.speed(level.getBlockEntity(pos));
-            if (speed == 0) continue;
+            if (speed == 0 || !Float.isFinite(speed)) continue;
             int x = pos.getX() - o.getX(), y = pos.getY() - o.getY(), z = pos.getZ() - o.getZ();
             int k = compartmentOf[g.index(x, y, z)];
             if (k < 0) {
@@ -311,94 +294,70 @@ final class ShipHull {
     }
 
     private void flood(Scan s, SeaworthyConfig config, double seconds) {
-        Pose3dc pose = subLevel.logicalPose();
-        HullGrid g = s.grid();
-        BlockPos o = s.origin();
-        Vector3d p = new Vector3d();
-        Vector3d up = worldUp();
-        List<Compartment> compartments = s.result().compartments();
-        for (int k = 0; k < compartments.size(); k++) {
-            Compartment c = compartments.get(k);
-            if (c.sealed()) continue;
-            List<Breach> breaches = c.breaches();
-            double[] outside = new double[breaches.size()];
-            for (int b = 0; b < breaches.size(); b++) {
-                int cell = breaches.get(b).outside();
-                p.set(o.getX() + g.x(cell) + 0.5, o.getY() + g.y(cell) + 0.5, o.getZ() + g.z(cell) + 0.5);
-                p = pose.transformPosition(p);
-                double surface = probe.surfaceAbove(p.x, p.y, p.z);
-                if (Double.isNaN(surface)) {
-                    outside[b] = Double.NaN;
-                } else {
-                    p.y = surface;
-                    p = pose.transformPositionInverse(p);
-                    outside[b] = p.y - o.getY();
-                }
+        WaterPlane.Up up = worldUp();
+        double[][] outside = new double[s.volume().length][];
+        for (int k = 0; k < outside.length; k++) {
+            List<Breach> holes = s.result().compartments().get(k).breaches();
+            leaks[k] = 0;
+            outside[k] = new double[holes.size()];
+            for (int b = 0; b < holes.size(); b++) {
+                Breach hole = holes.get(b);
+                outside[k][b] = outsideSurface(s, hole, up);
+                if (outside[k][b] > up.face(s.grid(), hole) - .5 * up.span(hole)) leaks[k]++;
             }
-            double[] lean = Flooding.lean(g, c, s.centres()[k], up.x, up.y, up.z);
-            s.volume()[k] = Flooding.step(g, c, s.volume()[k], outside, lean, GRAVITY, DISCHARGE * config.floodSpeed(), seconds);
         }
+        Flooding.advance(s.result(), s.volume(), outside, up, GRAVITY, DISCHARGE * config.floodSpeed(), seconds);
     }
 
-    private boolean wetChanged(Scan s) {
-        List<Compartment> compartments = s.result().compartments();
-        if (regionWet.length != compartments.size()) return true;
-        for (int k = 0; k < compartments.size(); k++) {
-            if (Flooding.wetCells(compartments.get(k), s.volume()[k]) != regionWet[k]) return true;
-            // The surface appears when water first comes in, and goes when the last drains.
-            if (client && k < surfaces.length && (surfaces[k] == Flooding.Surface.NONE) != (s.volume()[k] <= 0)) return true;
+    private boolean changed(Scan s) {
+        boolean wet = false;
+        for (int k = 0; k < lastVolumes.length; k++) {
+            if (lastVolumes[k] != s.volume()[k]) return true;
+            wet |= lastVolumes[k] > 0;
         }
-        return false;
+        if (!wet) return false;
+        WaterPlane.Up up = worldUp();
+        return Math.abs(lastUp.x() - up.x()) + Math.abs(lastUp.y() - up.y()) + Math.abs(lastUp.z() - up.z()) > RELEVEL;
     }
 
-    /** Whether the water has moved by a block's worth in any compartment since the air was last gathered. */
-    private boolean lumpsChanged(Scan s) {
-        if (lumpVolume.length != s.volume().length) return true;
-        for (int k = 0; k < lumpVolume.length; k++) {
-            if (Math.abs(s.volume()[k] - lumpVolume[k]) >= 1) return true;
-        }
-        for (double volume : lumpVolume) {
-            if (volume > 0) return worldUp().distanceSquared(lumpUp) > RELEVEL * RELEVEL;
-        }
-        return false;
+    private WaterPlane.Up worldUp() {
+        Vector3d up = subLevel.logicalPose().orientation().transformInverse(new Vector3d(0, 1, 0));
+        if (up.y > .99999999) return WaterPlane.Up.LEVEL;
+        return new WaterPlane.Up(up.x, up.y, up.z);
     }
 
-    /** Which way is up in the world, in the ship's frame. */
-    private Vector3d worldUp() {
-        return subLevel.logicalPose().orientation().transformInverse(new Vector3d(0, 1, 0));
-    }
-
-    /** Regathers the hull's dry air and floodwater for buoyancy, with the water lying flat in the world. */
-    private void rebuildLumps(Scan s, SeaworthyConfig config) {
-        float[] wet = new float[s.grid().volume()];
-        List<Compartment> compartments = s.result().compartments();
-        Vector3d up = worldUp();
-        lumpUp.set(up);
-        for (int k = 0; k < compartments.size(); k++) {
-            Compartment c = compartments.get(k);
-            if (c.size() > MAX_TILTED_CELLS) Flooding.wetness(c, s.volume()[k], wet);
-            else Flooding.wetness(s.grid(), c, s.volume()[k], up.x, up.y, up.z, wet);
-        }
-        lumpVolume = s.volume().clone();
-        lumps = Lumps.build(s.result(), wet, Lumps.sizeFor(s.result().interiorCells(), config.maxLumps()));
-    }
-
-    /** Re-registers the dry spaces with Sable. */
+    /** Lift, swimming and the visible surface all use the same distribution of water. */
     private void rebuild(Scan s, SeaworthyConfig config) {
         HullGrid g = s.grid();
         BlockPos o = s.origin();
         List<Compartment> compartments = s.result().compartments();
-        regionWet = new int[compartments.size()];
-        for (int k = 0; k < compartments.size(); k++) {
-            Compartment c = compartments.get(k);
-            int n = Flooding.wetCells(c, s.volume()[k]);
-            regionWet[k] = n;
-        }
+        lastUp = worldUp();
+        lastVolumes = s.volume().clone();
+        float[] wet = new float[g.volume()];
+        java.util.BitSet full = new java.util.BitSet();
         if (client) {
-            Flooding.Surface[] next = new Flooding.Surface[compartments.size()];
-            for (int k = 0; k < compartments.size(); k++) next[k] = Flooding.surface(g, compartments.get(k), s.volume()[k]);
-            surfaces = next;
+            surfaces = new int[compartments.size()][];
+            heights = new double[compartments.size()];
         }
+        double radius = (Math.abs(lastUp.x()) + Math.abs(lastUp.y()) + Math.abs(lastUp.z())) * .5;
+        for (int k = 0; k < compartments.size(); k++) {
+            if (lastVolumes[k] <= 0) continue;
+            Compartment c = compartments.get(k);
+            WaterPlane plane = new WaterPlane(g, c, lastUp);
+            plane.wetness(lastVolumes[k], wet);
+            for (int i : c.cells()) if (wet[i] >= 1) full.set(i);
+            if (client) {
+                double h = plane.height(lastVolumes[k]);
+                heights[k] = h;
+                surfaces[k] = java.util.Arrays.stream(c.cells()).filter(i -> {
+                    double d = h - lastUp.centre(g, i);
+                    return g.air(i) > 0 && d > -radius && d <= radius;
+                }).toArray();
+            }
+        }
+        if (!client) lumps = Lumps.build(s.result(), wet, Lumps.sizeFor(s.result(), config.maxLumps()));
+        if (!stale && flooded.equals(full)) return;
+        flooded = full;
 
         WaterOcclusionContainer<?> occlusion = WaterOcclusionContainer.getContainer(level);
         if (occlusion != null) {
@@ -409,9 +368,8 @@ final class ShipHull {
                 int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
                 int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
                 int dry = 0;
-                for (int w = regionWet[k]; w < cells.length; w++) {
-                    int i = cells[w];
-                    if ((g.flags(i) & HullGrid.FLUID) != 0) continue;
+                for (int i : cells) {
+                    if (full.get(i) || (g.flags(i) & HullGrid.FLUID) != 0) continue;
                     minX = Math.min(minX, g.x(i));
                     minY = Math.min(minY, g.y(i));
                     minZ = Math.min(minZ, g.z(i));
@@ -423,9 +381,8 @@ final class ShipHull {
                 if (dry == 0) continue;
                 BoundedBitVolume3i volume = new BoundedBitVolume3i(o.getX() + minX, o.getY() + minY, o.getZ() + minZ,
                         o.getX() + maxX, o.getY() + maxY, o.getZ() + maxZ);
-                for (int w = regionWet[k]; w < cells.length; w++) {
-                    int i = cells[w];
-                    if ((g.flags(i) & HullGrid.FLUID) != 0) continue;
+                for (int i : cells) {
+                    if (full.get(i) || (g.flags(i) & HullGrid.FLUID) != 0) continue;
                     volume.setOccupied(o.getX() + g.x(i), o.getY() + g.y(i), o.getZ() + g.z(i), true);
                 }
                 regions.add(occlusion.addRegion(volume));
@@ -434,7 +391,7 @@ final class ShipHull {
     }
 
     /** One compartment, for telling a player about it. */
-    record CompartmentStatus(int size, double volume, int leaks, int pumps) {
+    record CompartmentStatus(double size, double volume, int leaks, int pumps, double rate) {
     }
 
     /** The ship's compartments, or none if it hasn't been looked at yet. */
@@ -445,24 +402,22 @@ final class ShipHull {
         List<CompartmentStatus> status = new ArrayList<>(compartments.size());
         for (int k = 0; k < compartments.size(); k++) {
             Compartment c = compartments.get(k);
-            status.add(new CompartmentStatus(c.size(), s.volume()[k], leaks(s, c), k < pumpsRunning.length ? pumpsRunning[k] : 0));
+            if (c.capacity() > 0) status.add(new CompartmentStatus(c.capacity(), s.volume()[k], leaks[k], pumpsRunning[k], rates[k]));
         }
         return status;
     }
 
-    /** The water's height outside a breach, in the ship's frame relative to its grid, or NaN if it's dry there. */
-    private double outsideSurface(Scan s, Breach breach) {
+    /** Sample at the lower edge so partially submerged openings catch shallow water. */
+    private double outsideSurface(Scan s, Breach breach, WaterPlane.Up up) {
         HullGrid g = s.grid();
         BlockPos o = s.origin();
-        Pose3dc pose = subLevel.logicalPose();
-        int cell = breach.outside();
-        Vector3d p = new Vector3d(o.getX() + g.x(cell) + 0.5, o.getY() + g.y(cell) + 0.5, o.getZ() + g.z(cell) + 0.5);
-        p = pose.transformPosition(p);
-        double surface = probe.surfaceAbove(p.x, p.y, p.z);
-        if (Double.isNaN(surface)) return Double.NaN;
-        p.y = surface;
-        p = pose.transformPositionInverse(p);
-        return p.y - o.getY();
+        int in = breach.inside(), out = breach.outside();
+        Vector3d p = subLevel.logicalPose().transformPosition(new Vector3d(
+                o.getX() + (g.x(in) + g.x(out) + 1) * .5,
+                o.getY() + (g.y(in) + g.y(out) + 1) * .5,
+                o.getZ() + (g.z(in) + g.z(out) + 1) * .5));
+        double sea = probe.surfaceAbove(p.x, p.y - .5 * up.span(breach), p.z);
+        return sea - p.y + up.face(g, breach);
     }
 
     /** Spray or bubbles at the holes where water is coming in, and the sound of it, on the player's game. */
@@ -477,19 +432,20 @@ final class ShipHull {
         for (int k = 0; k < compartments.size(); k++) {
             Compartment c = compartments.get(k);
             List<Breach> breaches = c.breaches();
-            if (breaches.isEmpty()) continue;
-            double inside = c.surface(s.volume()[k]);
+            if (leaks[k] == 0 || breaches.isEmpty() || s.volume()[k] >= c.capacity()) continue;
+            WaterPlane.Up up = worldUp();
+            double inside = new WaterPlane(g, c, up).height(s.volume()[k]);
             int start = level.random.nextInt(breaches.size());
             int shown = 0;
             for (int j = 0; j < Math.min(breaches.size(), LEAK_CHECKS) && shown < LEAK_SHOWN; j++) {
                 Breach breach = breaches.get((start + j) % breaches.size());
-                double outside = outsideSurface(s, breach);
-                double hole = breach.height(g);
+                double outside = outsideSurface(s, breach, up);
+                double hole = up.face(g, breach) - .5 * up.span(breach);
                 if (Double.isNaN(outside) || outside <= hole || outside <= inside) continue;
                 int in = breach.inside(), out = breach.outside();
                 Vector3d p = pose.transformPosition(new Vector3d(o.getX() + (g.x(in) + g.x(out)) / 2.0 + 0.5,
                         o.getY() + (g.y(in) + g.y(out)) / 2.0 + 0.5, o.getZ() + (g.z(in) + g.z(out)) / 2.0 + 0.5));
-                if (level.getNearestPlayer(p.x, p.y, p.z, LEAK_RANGE, entity -> true) == null) return;
+                if (level.getNearestPlayer(p.x, p.y, p.z, LEAK_RANGE, entity -> true) == null) continue;
                 boolean underWater = inside > hole + 0.1;
                 for (int n = 0; n < 3; n++) {
                     double dx = (level.random.nextDouble() - 0.5) * 0.5, dz = (level.random.nextDouble() - 0.5) * 0.5;
@@ -503,99 +459,72 @@ final class ShipHull {
         }
     }
 
-    /** How many of the compartment's breaches have water outside them, above the hole. */
-    private int leaks(Scan s, Compartment c) {
-        HullGrid g = s.grid();
-        int leaks = 0;
-        for (Breach breach : c.breaches()) {
-            double outside = outsideSurface(s, breach);
-            if (!Double.isNaN(outside) && outside > breach.height(g)) leaks++;
-        }
-        return leaks;
-    }
-
-    /**
-     * Called with each cell whose top is the water's surface, in plot coordinates, and how far up it the water is. The
-     * middle of the compartment's surface ({@code cx}, {@code cz}) and the top of the compartment ({@code ceiling})
-     * are for laying the water flat in the world when the ship leans.
-     */
     interface SurfaceSink {
-        void cell(int x, int y, int z, float height, double cx, double cz, int ceiling);
+        void cell(int x, int y, int z, double heightFromCentre);
     }
 
-    /** The water's surface in every compartment that has some, for drawing it (on the player's game). */
+    WaterPlane.Up surfaceUp() {
+        return lastUp;
+    }
+
     void surface(SurfaceSink sink) {
         Scan s = scan;
-        Flooding.Surface[] all = surfaces;
-        if (s == null || failed) return;
-        List<Compartment> compartments = s.result().compartments();
-        if (all.length != compartments.size()) return;
+        if (s == null || failed || stale) return;
         HullGrid g = s.grid();
         BlockPos o = s.origin();
-        for (int k = 0; k < all.length; k++) {
-            Flooding.Surface top = all[k];
-            if (top.fixed().length == 0 && top.live().length == 0) continue;
-            Compartment c = compartments.get(k);
-            double sumX = 0, sumZ = 0;
-            for (int i : top.fixed()) {
-                sumX += g.x(i) + 0.5;
-                sumZ += g.z(i) + 0.5;
+        for (int k = 0; k < surfaces.length; k++) {
+            if (surfaces[k] == null) continue;
+            for (int i : surfaces[k]) {
+                sink.cell(o.getX() + g.x(i), o.getY() + g.y(i), o.getZ() + g.z(i), heights[k] - lastUp.centre(g, i));
             }
-            for (int i : top.live()) {
-                sumX += g.x(i) + 0.5;
-                sumZ += g.z(i) + 0.5;
-            }
-            int n = top.fixed().length + top.live().length;
-            double cx = o.getX() + sumX / n, cz = o.getZ() + sumZ / n;
-            int ceiling = o.getY() + c.groupY()[c.groupY().length - 1] + 1;
-            for (int i : top.fixed()) sink.cell(o.getX() + g.x(i), o.getY() + g.y(i), o.getZ() + g.z(i), 1f, cx, cz, ceiling);
-            if (top.live().length == 0) continue;
-            float h = (float) Math.max(0.02, top.liveHeight(c, s.volume()[k]));
-            for (int i : top.live()) sink.cell(o.getX() + g.x(i), o.getY() + g.y(i), o.getZ() + g.z(i), h, cx, cz, ceiling);
         }
     }
 
-    /** Tells the players who can see the ship how much water is in it. */
+    /** Send the last trickle and the final dry state too. Periodic snapshots cover newly tracking players. */
     private void sync(Scan s, long now) {
         if (!(subLevel instanceof ServerSubLevel server) || !(level instanceof ServerLevel serverLevel)) return;
-        List<Compartment> compartments = s.result().compartments();
-        boolean changed = sent.length != compartments.size();
-        boolean any = false;
-        float[] volumes = new float[compartments.size()];
-        long[] anchors = new long[compartments.size()];
-        HullGrid g = s.grid();
-        BlockPos o = s.origin();
-        for (int k = 0; k < compartments.size(); k++) {
-            volumes[k] = (float) s.volume()[k];
-            int a = compartments.get(k).anchor();
-            anchors[k] = o.offset(g.x(a), g.y(a), g.z(a)).asLong();
-            if (volumes[k] > 0) any = true;
-            if (!changed && Math.abs(volumes[k] - sent[k]) > 0.2f) changed = true;
+        if (server.getTrackingPlayers().isEmpty()) {
+            sent = List.of();
+            return;
         }
-        // Resend now and then while there's water, for players who just came into range.
-        if (!changed && !(any && now - lastSync >= 100)) return;
+        List<Reading> readings = new ArrayList<>();
+        HullGrid g = s.grid();
+        for (int k = 0; k < s.volume().length; k++) {
+            int a = s.result().compartments().get(k).anchor();
+            long anchor = s.origin().offset(g.x(a), g.y(a), g.z(a)).asLong();
+            readings.add(new Reading(anchor, (float) s.volume()[k], leaks[k], pumpsRunning[k], (float) rates[k]));
+        }
+        if (now - lastSync < 60 && readings.equals(sent)) return;
+        sent = readings;
         lastSync = now;
-        sent = volumes;
-        if (!any && !changed) return;
-        FloodSyncPayload payload = new FloodSyncPayload(subLevel.getUniqueId(), anchors, volumes);
-        for (UUID id : server.getTrackingPlayers()) {
-            ServerPlayer player = serverLevel.getServer().getPlayerList().getPlayer(id);
-            if (player != null) Seaworthy.platform().sendFlood(player, payload);
+        for (int i = 0; i < readings.size(); i += FloodSyncPayload.MAX_ENTRIES) {
+            FloodSyncPayload payload = new FloodSyncPayload(subLevel.getUniqueId(),
+                    readings.subList(i, Math.min(readings.size(), i + FloodSyncPayload.MAX_ENTRIES)));
+            for (UUID id : server.getTrackingPlayers()) {
+                ServerPlayer player = serverLevel.getServer().getPlayerList().getPlayer(id);
+                if (player != null) Seaworthy.platform().sendFlood(player, payload);
+            }
         }
     }
 
-    /** Takes the server's flood levels. False if we haven't worked out the hull yet. */
     boolean receive(FloodSyncPayload payload) {
         Scan s = scan;
-        if (s == null) return false;
+        if (s == null || pending != null || dirty) return false;
         HullGrid g = s.grid();
         BlockPos o = s.origin();
-        for (int i = 0; i < payload.anchors().length; i++) {
-            BlockPos a = BlockPos.of(payload.anchors()[i]);
+        for (Reading r : payload.readings()) {
+            BlockPos a = BlockPos.of(r.anchor());
             int x = a.getX() - o.getX(), y = a.getY() - o.getY(), z = a.getZ() - o.getZ();
             if (!g.inBounds(x, y, z)) continue;
-            int k = s.result().compartmentOf()[g.index(x, y, z)];
-            if (k >= 0) s.volume()[k] = Math.max(0, Math.min(s.result().compartments().get(k).size(), payload.volumes()[i]));
+            int cell = g.index(x, y, z);
+            int k = s.result().compartmentOf()[cell];
+            if (k < 0) continue;
+            Compartment c = s.result().compartments().get(k);
+            if (c.anchor() != cell) continue;
+            s.volume()[k] = Math.min(c.capacity(), r.volume());
+            leaks[k] = r.leaks();
+            pumpsRunning[k] = r.pumps();
+            rates[k] = r.netRate();
         }
         return true;
     }
@@ -609,9 +538,10 @@ final class ShipHull {
         WaterOcclusionContainer<?> occlusion = WaterOcclusionContainer.getContainer(level);
         if (occlusion != null) removeRegions(occlusion);
         scan = null;
-        regionWet = new int[0];
-        surfaces = new Flooding.Surface[0];
-        lumpVolume = new double[0];
+        flooded.clear();
+        surfaces = new int[0][];
+        lastVolumes = new double[0];
+        sent = List.of();
         lumps = Lumps.NONE;
         sample = Buoyancy.Sample.NONE;
     }

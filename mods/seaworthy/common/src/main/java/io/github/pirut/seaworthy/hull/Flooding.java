@@ -16,44 +16,105 @@ public final class Flooding {
     private Flooding() {
     }
 
-    /**
-     * The compartment's water volume, in blocks, after {@code seconds}.
-     *
-     * @param outside for each of the compartment's breaches (same order), the height of the water surface outside it
-     *                in grid y, or {@link Double#NaN} if there is no water there
-     * @param gravity  m/s^2
-     * @param discharge the discharge coefficient (about 0.6 for a sharp-edged hole), times the server's flood speed
-     */
-    public static double step(HullGrid grid, Compartment c, double volume, double[] outside, double gravity,
-                              double discharge, double seconds) {
-        return step(grid, c, volume, outside, new double[outside.length], gravity, discharge, seconds);
+    /** Outside levels and the internal surface use the same world-up coordinates, relative to the grid. */
+    public static void advance(HullAnalysis.Result hull, double[] volumes, double[][] outside, WaterPlane.Up up,
+                               double gravity, double discharge, double seconds) {
+        if (discharge <= 0 || seconds <= 0) return;
+        HullGrid grid = hull.grid();
+        List<Compartment> rooms = hull.compartments();
+        WaterPlane[] planes = new WaterPlane[rooms.size()];
+        for (int i = 0; i < rooms.size(); i++) {
+            if (!rooms.get(i).sealed()) planes[i] = new WaterPlane(grid, rooms.get(i), up);
+        }
+        for (HullAnalysis.Spill spill : hull.spills()) {
+            int a = spill.a(), b = spill.b();
+            if (planes[a] == null) planes[a] = new WaterPlane(grid, rooms.get(a), up);
+            if (planes[b] == null) planes[b] = new WaterPlane(grid, rooms.get(b), up);
+        }
+        double scale = discharge * Math.sqrt(2 * gravity) * seconds / SUB_STEPS;
+        for (int s = 0; s < SUB_STEPS; s++) {
+            for (int i = 0; i < rooms.size(); i++) {
+                Compartment c = rooms.get(i);
+                if (c.sealed()) continue;
+                volumes[i] = exchange(grid, c, volumes[i], outside[i], planes[i], up, scale);
+            }
+            for (HullAnalysis.Spill spill : hull.spills()) {
+                int a = spill.a(), b = spill.b();
+                if (volumes[a] == 0 && volumes[b] == 0) continue;
+                double ha = planes[a].height(volumes[a]), hb = planes[b].height(volumes[b]);
+                if (ha < hb) {
+                    int tmp = a; a = b; b = tmp;
+                    double h = ha; ha = hb; hb = h;
+                }
+                double span = up.span(spill.face());
+                double sill = up.face(grid, spill.face()) - .5 * span;
+                double transfer = scale * flow(sill, span, ha, hb);
+                transfer = Math.min(transfer, Math.min(volumes[a], rooms.get(b).capacity() - volumes[b]));
+                if (transfer <= 0) continue;
+                // Stop at equal pressure or the sill. Never empty the protected part of the source
+                // or transfer the same water twice when several faces share a partition.
+                double lo = 0, hi = transfer;
+                for (int j = 0; j < 32; j++) {
+                    if (planes[a].height(volumes[a] - transfer) >= Math.max(sill, planes[b].height(volumes[b] + transfer))) {
+                        lo = transfer;
+                        if (lo == hi) break;
+                    } else {
+                        hi = transfer;
+                    }
+                    transfer = (lo + hi) * .5;
+                }
+                volumes[a] -= lo;
+                volumes[b] += lo;
+            }
+        }
     }
 
-    /**
-     * Like {@link #step(HullGrid, Compartment, double, double[], double, double, double)} for a ship that may be leaning.
-     *
-     * @param lean for each breach, how much higher the water inside is at that hole than its average height, since it
-     *             lies flat in the world (see {@link #lean})
-     */
-    public static double step(HullGrid grid, Compartment c, double volume, double[] outside, double[] lean, double gravity,
+    /** Integrate sqrt(head) over the wet part of a one-square-metre opening, in either direction. */
+    static double flow(double sill, double span, double from, double to) {
+        if (from <= sill || from <= to) return 0;
+        if (span < 1e-8 || to >= sill + span) return Math.sqrt(from - Math.max(to, sill));
+        double drowned = Math.max(0, to - sill);
+        double head = from - sill - drowned;
+        double upper = Math.max(0, from - sill - span);
+        return (drowned * Math.sqrt(head) + (2.0 / 3) * (head * Math.sqrt(head) - upper * Math.sqrt(upper))) / span;
+    }
+
+    private static double rate(HullGrid grid, Compartment c, double inside, double[] outside, WaterPlane.Up up) {
+        double sum = 0;
+        for (int i = 0; i < outside.length; i++) {
+            Breach b = c.breaches().get(i);
+            double span = up.span(b);
+            double sill = up.face(grid, b) - .5 * span;
+            double out = Double.isNaN(outside[i]) ? Double.NEGATIVE_INFINITY : outside[i];
+            sum += flow(sill, span, out, inside) - flow(sill, span, inside, out);
+        }
+        return sum;
+    }
+
+    private static double exchange(HullGrid grid, Compartment c, double v, double[] outside,
+                                   WaterPlane plane, WaterPlane.Up up, double scale) {
+        double delta = scale * rate(grid, c, plane.height(v), outside, up);
+        double next = Math.clamp(v + delta, 0, c.capacity());
+        if (next == v) return v;
+        // Fast leaks and small rooms can cross equilibrium in one substep. Bracket the first
+        // zero of the combined flow, including a dry side opening that stops draining at its sill.
+        double end = rate(grid, c, plane.height(next), outside, up);
+        if (end * delta > 0) return next;
+        for (int i = 0; i < 40; i++) {
+            double mid = (v + next) * .5;
+            if (rate(grid, c, plane.height(mid), outside, up) * delta > 0) v = mid;
+            else next = mid;
+        }
+        return next;
+    }
+
+    /** One isolated level compartment. */
+    public static double step(HullGrid grid, Compartment c, double volume, double[] outside, double gravity,
                               double discharge, double seconds) {
-        List<Breach> breaches = c.breaches();
-        if (breaches.isEmpty() || discharge <= 0) return volume;
-        double dt = seconds / SUB_STEPS;
+        WaterPlane plane = new WaterPlane(grid, c, WaterPlane.Up.LEVEL);
+        double scale = Math.max(0, discharge) * Math.sqrt(2 * gravity) * seconds / SUB_STEPS;
         for (int s = 0; s < SUB_STEPS; s++) {
-            double inside = c.surface(volume);
-            double change = 0;
-            for (int i = 0; i < breaches.size(); i++) {
-                double hole = breaches.get(i).height(grid);
-                double here = inside + lean[i];
-                double out = Double.isNaN(outside[i]) ? Double.NEGATIVE_INFINITY : outside[i];
-                if (out > here && out > hole) {
-                    change += discharge * Math.sqrt(2 * gravity * (out - Math.max(hole, here))) * dt;
-                } else if (here > out && here > hole) {
-                    change -= discharge * Math.sqrt(2 * gravity * (here - Math.max(hole, out))) * dt;
-                }
-            }
-            volume = Math.max(0, Math.min(c.size(), volume + change));
+            volume = exchange(grid, c, volume, outside, plane, WaterPlane.Up.LEVEL, scale);
         }
         return volume;
     }
@@ -64,12 +125,9 @@ public final class Flooding {
      * {@link Surface}, at its real height.
      */
     public static int wetCells(Compartment c, double volume) {
-        int size = c.size();
-        if (volume <= 0 || size == 0) return 0;
-        if (volume >= size) return size;
-        int g = c.groupAt((int) volume);
-        int start = c.groupStart()[g];
-        return volume >= c.groupEnd(g) ? c.groupEnd(g) : start;
+        if (volume <= 0) return 0;
+        int layer = c.layer(volume);
+        return layer == c.groupStart().length ? c.size() : c.groupStart()[layer];
     }
 
     /**
@@ -86,8 +144,7 @@ public final class Flooding {
         /** How far up its cells the live layer's water is, 0 to 1. */
         public double liveHeight(Compartment c, double volume) {
             if (group < 0) return 0;
-            int start = c.groupStart()[group], end = c.groupEnd(group);
-            return Math.max(0, Math.min(1, (volume - start) / (end - start)));
+            return c.fraction(group, volume);
         }
     }
 
@@ -122,7 +179,7 @@ public final class Flooding {
         int[] groupStart = c.groupStart();
         for (int g = 0; g < groupStart.length; g++) {
             int start = groupStart[g], end = c.groupEnd(g);
-            float f = (float) Math.max(0, Math.min(1, (volume - start) / (end - start)));
+            float f = (float) c.fraction(g, volume);
             for (int w = start; w < end; w++) out[cells[w]] = f;
         }
     }
@@ -131,65 +188,15 @@ public final class Flooding {
      * Like {@link #wetness(Compartment, double, float[])} for a ship that isn't level: the water lies flat in the world
      * rather than in the ship, so more of it is on the low side. The plane is found so the volume stays the same.
      *
-     * @param ux the world's up in the ship's frame, x (also {@code uy}, {@code uz}); a ship near or past its side just
-     *           gets the level answer, since the water has no simple shape then
+     * @param ux world up in grid coordinates, together with uy and uz
      */
     public static void wetness(HullGrid g, Compartment c, double volume, double ux, double uy, double uz, float[] out) {
-        int[] cells = c.cells();
-        if (uy < 0.25 || volume <= 0 || volume >= cells.length) {
-            wetness(c, volume, out);
-            return;
-        }
-        double sx = -ux / uy, sz = -uz / uy;
-        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
-        double[] base = new double[cells.length];
-        for (int w = 0; w < cells.length; w++) {
-            int i = cells[w];
-            base[w] = g.y(i) - sx * (g.x(i) + 0.5) - sz * (g.z(i) + 0.5);
-            lo = Math.min(lo, base[w]);
-            hi = Math.max(hi, base[w] + 1);
-        }
-        for (int step = 0; step < 24; step++) {
-            double h = (lo + hi) / 2, sum = 0;
-            for (double b : base) sum += Math.max(0, Math.min(1, h - b));
-            if (sum < volume) lo = h;
-            else hi = h;
-        }
-        double h = (lo + hi) / 2;
-        for (int w = 0; w < cells.length; w++) out[cells[w]] = (float) Math.max(0, Math.min(1, h - base[w]));
+        if (volume <= 0 || volume >= c.capacity()) wetness(c, volume, out);
+        else new WaterPlane(g, c, new WaterPlane.Up(ux, uy, uz)).wetness(volume, out);
     }
 
     /** The compartment's water volume after a pump has moved {@code rate} blocks a second out of it for {@code seconds}. */
     public static double pump(double volume, double rate, double seconds) {
         return Math.max(0, volume - rate * seconds);
-    }
-
-    /** The middle of the compartment's floor plan, in grid x and z, for {@link #lean}. */
-    public static double[] centre(HullGrid g, Compartment c) {
-        double x = 0, z = 0;
-        for (int i : c.cells()) {
-            x += g.x(i) + 0.5;
-            z += g.z(i) + 0.5;
-        }
-        int n = Math.max(1, c.size());
-        return new double[]{x / n, z / n};
-    }
-
-    /**
-     * For each of the compartment's breaches, how much higher the water inside is at that hole than its average height,
-     * when the water lies flat in the world.
-     *
-     * @param centre from {@link #centre}
-     * @param ux the world's up in the ship's frame, x (also {@code uy}, {@code uz}); near or past its side, none
-     */
-    public static double[] lean(HullGrid g, Compartment c, double[] centre, double ux, double uy, double uz) {
-        double[] lean = new double[c.breaches().size()];
-        if (uy < 0.25) return lean;
-        double sx = -ux / uy, sz = -uz / uy;
-        for (int b = 0; b < lean.length; b++) {
-            int i = c.breaches().get(b).inside();
-            lean[b] = sx * (g.x(i) + 0.5 - centre[0]) + sz * (g.z(i) + 0.5 - centre[1]);
-        }
-        return lean;
     }
 }

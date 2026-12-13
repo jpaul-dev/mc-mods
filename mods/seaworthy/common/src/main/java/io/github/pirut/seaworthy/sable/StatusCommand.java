@@ -66,11 +66,15 @@ public final class StatusCommand {
         List<String> lines = new ArrayList<>();
         lines.add(String.format(Locale.ROOT, "Ship %s at %.0f %.0f %.0f: %s", name, pose.position().x(), pose.position().y(),
                 pose.position().z(), compartments.isEmpty() ? "open to the sea" : compartments.size() == 1 ? "1 compartment" : compartments.size() + " compartments"));
+        Buoyancy.Sample forces = hull.sample();
+        if (!compartments.isEmpty()) lines.add(String.format(Locale.ROOT,
+                "  Air lift %.2f m³ equivalent, carried water above sea %.2f m³", forces.lift(), forces.weight()));
         int n = 1;
         for (ShipHull.CompartmentStatus c : compartments) {
             String leaks = c.leaks() == 0 ? "no leaks" : c.leaks() == 1 ? "1 leak" : c.leaks() + " leaks";
             String pumps = c.pumps() == 0 ? "" : c.pumps() == 1 ? ", 1 pump running" : ", " + c.pumps() + " pumps running";
-            lines.add(String.format(Locale.ROOT, "  #%d: %.0f%% flooded (%.0f of %d), %s%s", n++, 100 * c.volume() / c.size(), c.volume(), c.size(), leaks, pumps));
+            lines.add(String.format(Locale.ROOT, "  #%d: %.0f%% flooded (%.2f of %.2f m³), %s%s, %+.2f m³/s",
+                    n++, 100 * c.volume() / c.size(), c.volume(), c.size(), leaks, pumps, c.rate()));
         }
         return lines;
     }

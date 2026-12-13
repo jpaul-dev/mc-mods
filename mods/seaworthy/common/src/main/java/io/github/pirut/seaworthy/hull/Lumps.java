@@ -14,11 +14,11 @@ public final class Lumps {
     public final float[] wx, wy, wz;
     public final float[] water;
     /** Half the height of a lump, in blocks: how far above and below its centre it reaches. */
-    public final float halfHeight;
+    public final float[] halfHeight;
 
-    private Lumps(int count, float halfHeight) {
+    private Lumps(int count) {
         this.count = count;
-        this.halfHeight = halfHeight;
+        halfHeight = new float[count];
         x = new float[count];
         y = new float[count];
         z = new float[count];
@@ -29,12 +29,16 @@ public final class Lumps {
         water = new float[count];
     }
 
-    public static final Lumps NONE = new Lumps(0, 0.5f);
+    public static final Lumps NONE = new Lumps(0);
 
-    /** A lump size that keeps a hull with {@code interiorCells} cells under {@code maxLumps} lumps. */
-    public static int sizeFor(int interiorCells, int maxLumps) {
-        int size = 1;
-        while (size < 16 && (long) interiorCells / ((long) size * size * size) > maxLumps) size *= 2;
+    /** Bound the actual number of samples even for long, thin hulls and sparse decks. */
+    public static int sizeFor(HullAnalysis.Result result, int maxLumps) {
+        if (result.interiorCells() <= maxLumps) return 1;
+        HullGrid g = result.grid();
+        int size = 2;
+        while ((long) Math.ceilDiv(g.sx, size) * Math.ceilDiv(g.sy, size) * Math.ceilDiv(g.sz, size) > maxLumps) {
+            size++;
+        }
         return size;
     }
 
@@ -44,21 +48,27 @@ public final class Lumps {
     public static Lumps build(HullAnalysis.Result result, float[] wet, int size) {
         HullGrid g = result.grid();
         int lx = (g.sx + size - 1) / size, ly = (g.sy + size - 1) / size, lz = (g.sz + size - 1) / size;
-        int cells = lx * ly * lz;
+        int cells = size == 1 ? result.interiorCells() : lx * ly * lz;
+        int single = 0;
+        int[] minY = new int[cells], maxY = new int[cells];
+        java.util.Arrays.fill(minY, Integer.MAX_VALUE);
         double[] ax = new double[cells], ay = new double[cells], az = new double[cells], av = new double[cells];
         double[] bx = new double[cells], by = new double[cells], bz = new double[cells], bv = new double[cells];
         for (Compartment c : result.compartments()) {
             for (int i : c.cells()) {
                 int x = g.x(i), y = g.y(i), z = g.z(i);
-                int l = ((y / size) * lz + z / size) * lx + x / size;
-                double w = wet[i];
+                int l = size == 1 ? single++ : ((y / size) * lz + z / size) * lx + x / size;
+                if (g.air(i) <= 0) continue;
+                minY[l] = Math.min(minY[l], y);
+                maxY[l] = Math.max(maxY[l], y);
+                double w = g.air(i) * wet[i];
                 if (w > 0) {
                     bx[l] += (x + 0.5) * w;
                     by[l] += (y + 0.5) * w;
                     bz[l] += (z + 0.5) * w;
                     bv[l] += w;
                 }
-                double a = g.air(i) * (1 - w);
+                double a = g.air(i) - w;
                 if (a > 0) {
                     ax[l] += (x + 0.5) * a;
                     ay[l] += (y + 0.5) * a;
@@ -69,10 +79,11 @@ public final class Lumps {
         }
         int used = 0;
         for (int l = 0; l < cells; l++) if (av[l] > 0 || bv[l] > 0) used++;
-        Lumps out = new Lumps(used, size * 0.5f);
+        Lumps out = new Lumps(used);
         int k = 0;
         for (int l = 0; l < cells; l++) {
             if (av[l] <= 0 && bv[l] <= 0) continue;
+            out.halfHeight[k] = (maxY[l] - minY[l] + 1) * .5f;
             if (av[l] > 0) {
                 out.x[k] = (float) (ax[l] / av[l]);
                 out.y[k] = (float) (ay[l] / av[l]);

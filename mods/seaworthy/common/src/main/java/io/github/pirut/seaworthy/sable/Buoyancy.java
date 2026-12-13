@@ -61,8 +61,8 @@ public final class Buoyancy {
         Vector3d p = new Vector3d();
         double lift = 0, lx = 0, ly = 0, lz = 0;
         double weight = 0, wx = 0, wy = 0, wz = 0;
-        double h = lumps.halfHeight;
         for (int i = 0; i < lumps.count; i++) {
+            double h = lumps.halfHeight[i];
             if (lumps.air[i] > 0) {
                 double px = origin.getX() + lumps.x[i], py = origin.getY() + lumps.y[i], pz = origin.getZ() + lumps.z[i];
                 p = pose.transformPosition(p.set(px, py, pz));

@@ -84,7 +84,9 @@ public record SeaworthyConfig(boolean flooding, double floodSpeed, double buoyan
         String v = p.getProperty(key);
         if (v == null) return fallback;
         try {
-            return Double.parseDouble(v.trim());
+            double number = Double.parseDouble(v.trim());
+            if (!Double.isFinite(number)) throw new NumberFormatException();
+            return number;
         } catch (NumberFormatException e) {
             Seaworthy.LOG.warn("{} should be a number, not '{}'; using {}", key, v, fallback);
             return fallback;
