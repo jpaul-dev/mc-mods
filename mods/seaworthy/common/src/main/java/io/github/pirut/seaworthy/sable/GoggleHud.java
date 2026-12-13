@@ -10,6 +10,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -26,7 +27,7 @@ public final class GoggleHud {
     private static final int TEXT = 0xFFFFFFFF, WARNING = 0xFFFF7070, BACKGROUND = 0x90000000;
 
     private static List<Line> lines = List.of();
-    private static ShipHull lastHull;
+    private static WeakReference<ShipHull> lastHull = new WeakReference<>(null);
     private static long lastRefresh;
 
     private record Line(String text, int colour) {
@@ -44,8 +45,8 @@ public final class GoggleHud {
         if (hull == null) return;
 
         long now = mc.level.getGameTime();
-        if (hull != lastHull || now - lastRefresh >= REFRESH_TICKS || now < lastRefresh) {
-            lastHull = hull;
+        if (hull != lastHull.get() || now - lastRefresh >= REFRESH_TICKS || now < lastRefresh) {
+            lastHull = new WeakReference<>(hull);
             lines = describe(hull);
             lastRefresh = now;
         }
@@ -61,17 +62,11 @@ public final class GoggleHud {
     }
 
     private static ShipHull hullAt(BlockPos pos) {
-        ShipTracker tracker = ShipTracker.of(Minecraft.getInstance().level);
-        if (tracker == null) return null;
-        ShipHull[] found = {null};
-        tracker.forEachHull(hull -> {
-            BoundingBox3ic b = hull.subLevel().getPlot().getBoundingBox();
-            if (pos.getX() >= b.minX() && pos.getX() <= b.maxX() && pos.getY() >= b.minY() && pos.getY() <= b.maxY()
-                    && pos.getZ() >= b.minZ() && pos.getZ() <= b.maxZ()) {
-                found[0] = hull;
-            }
-        });
-        return found[0];
+        ShipHull hull = ShipTracker.hullAt(Minecraft.getInstance().level, pos);
+        if (hull == null) return null;
+        BoundingBox3ic b = hull.subLevel().getPlot().getBoundingBox();
+        return pos.getX() >= b.minX() && pos.getX() <= b.maxX() && pos.getY() >= b.minY() && pos.getY() <= b.maxY()
+                && pos.getZ() >= b.minZ() && pos.getZ() <= b.maxZ() ? hull : null;
     }
 
     private static List<Line> describe(ShipHull hull) {
@@ -89,7 +84,7 @@ public final class GoggleHud {
                 break;
             }
             String leaks = c.leaks() == 0 ? "" : c.leaks() == 1 ? ", 1 leak" : ", " + c.leaks() + " leaks";
-            String text = String.format(Locale.ROOT, "%d: %.0f%% flooded%s", n++, 100 * c.volume() / c.size(), leaks);
+            String text = String.format(Locale.ROOT, "%d: %s flooded%s", n++, c.percent(), leaks);
             if (c.pumps() > 0) text += c.pumps() == 1 ? ", 1 pump" : ", " + c.pumps() + " pumps";
             if (Math.abs(c.rate()) >= .005) text += String.format(Locale.ROOT, "  %+.2f m³/s", c.rate());
             int colour = c.rate() > .005 ? WARNING : c.rate() < -.005 ? 0xFF80E6B3

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.7
+
+- Show the deepest submerged opening per hold in world coordinates and distinguish small leaks from a dry hold.
+- Probe connected water columns with tick-local loaded chunks. Air gaps separate disconnected water layers.
+- Reuse projected hull rows, accelerate hull scans and skip drawing dry ships. Use the plot index for goggle targeting.
+- Release old world references in the hull tracker and goggles when worlds unload.
+
 ## 0.1.0-alpha.6
 
 - Reuse buoyancy samples for stationary ships for up to three intervening ticks. Reuse breach and flow buffers.

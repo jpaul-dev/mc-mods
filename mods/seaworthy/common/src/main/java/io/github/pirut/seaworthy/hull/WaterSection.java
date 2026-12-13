@@ -9,6 +9,7 @@ public final class WaterSection {
     private final int x, y, z;
     private final double sx, sz, vertical;
     private int count;
+    private double lastHeight = Double.NaN;
 
     public WaterSection(WaterPlane.Up up) {
         double[] u = {up.x(), up.y(), up.z()};
@@ -24,12 +25,19 @@ public final class WaterSection {
 
     /** Height relative to the centre of this cell, in world metres. */
     public int cut(double h) {
+        if (lastHeight == h) return count;
+        lastHeight = h;
         double base = h / vertical;
         for (int k = 0; k < 4; k++) {
             double[] p = a[k];
             p[x] = k < 2 ? -.5 : .5;
             p[z] = k == 0 || k == 3 ? -.5 : .5;
             p[y] = base + p[x] * sx + p[z] * sz;
+        }
+        // The entire square fits between the remaining two faces.
+        if (Math.abs(base) + .5 * (Math.abs(sx) + Math.abs(sz)) < .5) {
+            count = 4;
+            return count;
         }
         count = clip(a, b, 4, -1);
         count = clip(b, a, count, 1);

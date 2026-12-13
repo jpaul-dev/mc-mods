@@ -36,11 +36,13 @@ public final class HullBenchmark {
         Lumps.Plan plan = new Lumps.Plan(r, 4096);
         WaterPlane.Cache cache = new WaterPlane.Cache(r);
         BitSet full = new BitSet();
-        for (boolean rolling : new boolean[]{false, true}) {
+        for (String motion : new String[]{"steady", "rolling", "roll + pitch"}) {
             int[] frame = {0};
-            measure(rolling ? "rolling" : "steady", n, () -> {
-                double angle = .08 + (rolling ? .02 * Math.sin(++frame[0] * .05) : 0);
-                var up = new WaterPlane.Up(Math.sin(angle), Math.cos(angle), 0);
+            measure(motion, n, () -> {
+                double t = ++frame[0] * .05;
+                double angle = .08 + (motion.equals("steady") ? 0 : .02 * Math.sin(t));
+                double pitch = motion.equals("roll + pitch") ? .05 * Math.cos(.7 * t) : 0;
+                var up = new WaterPlane.Up(Math.sin(angle) * Math.cos(pitch), Math.cos(angle) * Math.cos(pitch), Math.sin(pitch));
                 v[0] = .2 * c.capacity();
                 Flooding.advance(r, v, sea, up, 9.81, .6, .2, cache);
                 result = plan.update(v, up, cache, full);

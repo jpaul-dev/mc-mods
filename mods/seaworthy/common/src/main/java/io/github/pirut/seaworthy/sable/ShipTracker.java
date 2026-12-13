@@ -11,6 +11,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
@@ -21,7 +22,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Keeps a {@link ShipHull} for every ship in a level, on the server and on each player's game. */
 public final class ShipTracker implements SubLevelObserver {
-    private static final Map<Level, ShipTracker> TRACKERS = Collections.synchronizedMap(new WeakHashMap<>());
+    // Sable's observer list owns the tracker. A strong value here would retain the weak level key.
+    private static final Map<Level, WeakReference<ShipTracker>> TRACKERS = Collections.synchronizedMap(new WeakHashMap<>());
 
     private final Level level;
     private final Map<UUID, ShipHull> hulls = new ConcurrentHashMap<>();
@@ -36,23 +38,28 @@ public final class ShipTracker implements SubLevelObserver {
 
     public static ShipTracker create(Level level) {
         ShipTracker tracker = new ShipTracker(level);
-        TRACKERS.put(level, tracker);
+        TRACKERS.put(level, new WeakReference<>(tracker));
         return tracker;
     }
 
     public static @Nullable ShipTracker of(Level level) {
-        return TRACKERS.get(level);
+        var ref = TRACKERS.get(level);
+        return ref == null ? null : ref.get();
     }
 
     /** Whether an open pipe intake sits in a compartment instead of the surrounding ocean. */
     public static boolean insideHold(Level level, BlockPos pos) {
+        ShipHull hull = hullAt(level, pos);
+        return hull != null && hull.inside(pos);
+    }
+
+    static @Nullable ShipHull hullAt(Level level, BlockPos pos) {
         SubLevelContainer container = SubLevelContainer.getContainer(level);
-        if (container == null || !container.inBounds(pos)) return false;
+        if (container == null || !container.inBounds(pos)) return null;
         var plot = container.getPlot(new ChunkPos(pos));
         ShipTracker tracker = of(level);
-        if (plot == null || tracker == null) return false;
-        ShipHull hull = tracker.hull(plot.getSubLevel().getUniqueId());
-        return hull != null && hull.inside(pos);
+        if (plot == null || tracker == null) return null;
+        return tracker.hull(plot.getSubLevel().getUniqueId());
     }
 
     /** Called when a block in a ship changes. */
@@ -117,6 +124,11 @@ public final class ShipTracker implements SubLevelObserver {
         if (reason == SubLevelRemovalReason.REMOVED && level instanceof ServerLevel server) {
             FloodStore.of(server).forget(subLevel.getUniqueId());
         }
+    }
+
+    boolean hasVisibleWater() {
+        for (ShipHull hull : hulls.values()) if (hull.hasSurface()) return true;
+        return false;
     }
 
     /** Every ship's hull, for drawing their water. */

@@ -94,6 +94,8 @@ public final class HullAnalysis {
         Arrays.fill(ids, -1);
         List<IntList> members = new ArrayList<>();
         int stride = grid.sx * grid.sz;
+        // All open border cells were seeded as sea. Interior cells therefore have six valid neighbours.
+        int[] step = {-stride, stride, -grid.sx, grid.sx, -1, 1};
         for (int start = stride; start < n - stride; start += stride) {
             tail = 0;
             for (int i = start; i < start + stride; i++) {
@@ -101,14 +103,14 @@ public final class HullAnalysis {
                 ids[i] = ids[i - stride];
                 queue[tail++] = i;
             }
-            spread(grid, outside, ids, queue, tail);
+            spread(grid, outside, ids, queue, step, tail);
             for (int i = start; i < start + stride; i++) {
                 if (grid.solid(i) || outside[i]) continue;
                 if (ids[i] < 0) {
                     ids[i] = members.size();
                     members.add(new IntList());
                     queue[0] = i;
-                    spread(grid, outside, ids, queue, 1);
+                    spread(grid, outside, ids, queue, step, 1);
                 }
                 members.get(ids[i]).add(i);
             }
@@ -121,8 +123,8 @@ public final class HullAnalysis {
             List<Breach> breaches = new ArrayList<>();
             for (int c : cells) {
                 for (int d = 0; d < 6; d++) {
-                    int nb = grid.neighbour(c, d);
-                    if (nb < 0 || !grid.open(c, nb, d)) continue;
+                    int nb = c + step[d];
+                    if (!grid.open(c, nb, d)) continue;
                     if (outside[nb]) breaches.add(new Breach(c, nb, d));
                     else if (ids[nb] > id) spills.add(new Spill(id, ids[nb], new Breach(c, nb, d)));
                 }
@@ -132,12 +134,12 @@ public final class HullAnalysis {
         return new Result(grid, outside, ids, List.copyOf(compartments), List.copyOf(spills));
     }
 
-    private static void spread(HullGrid grid, boolean[] outside, int[] ids, int[] queue, int tail) {
+    private static void spread(HullGrid grid, boolean[] outside, int[] ids, int[] queue, int[] step, int tail) {
         for (int head = 0; head < tail; head++) {
             int c = queue[head];
             for (int d = 2; d < 6; d++) {
-                int nb = grid.neighbour(c, d);
-                if (nb < 0 || ids[nb] >= 0 || outside[nb] || !grid.open(c, nb, d)) continue;
+                int nb = c + step[d];
+                if (ids[nb] >= 0 || outside[nb] || !grid.open(c, nb, d)) continue;
                 ids[nb] = ids[c];
                 queue[tail++] = nb;
             }

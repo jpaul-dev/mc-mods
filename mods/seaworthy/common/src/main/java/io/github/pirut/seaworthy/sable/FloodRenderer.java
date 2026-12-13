@@ -44,7 +44,7 @@ public final class FloodRenderer {
         ClientLevel level = mc.level;
         if (level == null) return;
         ShipTracker tracker = ShipTracker.of(level);
-        if (tracker == null) return;
+        if (tracker == null || !tracker.hasVisibleWater()) return;
 
         TextureAtlasSprite sprite = mc.getTextureAtlas(InventoryMenu.BLOCK_ATLAS).apply(WATER);
         RenderType type = RenderType.entityTranslucent(InventoryMenu.BLOCK_ATLAS);
@@ -59,7 +59,7 @@ public final class FloodRenderer {
         for (int i = 0; i < corners.length; i++) corners[i] = new Vector3d();
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
         tracker.forEachHull(hull -> {
-            if (!(hull.subLevel() instanceof ClientSubLevel subLevel) || subLevel.isRemoved()) return;
+            if (!hull.hasSurface() || !(hull.subLevel() instanceof ClientSubLevel subLevel) || subLevel.isRemoved()) return;
             Pose3dc pose = subLevel.renderPose(partialTick);
             Vector3d centre = pose.transformPosition(new Vector3d(subLevel.getPlot().getBoundingBox().minX(),
                     subLevel.getPlot().getBoundingBox().minY(), subLevel.getPlot().getBoundingBox().minZ()));

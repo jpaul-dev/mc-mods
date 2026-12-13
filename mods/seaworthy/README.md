@@ -70,7 +70,10 @@ ocean through the hull. Pipes outside and existing fluid blocks in the plot stil
 ## Commands
 
 `/seaworthy status` shows flood volume and capacity, submerged leaks, pumps, net flow, effective air lift
-and water carried above the sea. A submerged opening may have zero net flow when the levels have equalized. Anyone can use it for ships within 128 blocks; operators see every ship in the dimension.
+and water carried above the sea. Each leaking compartment lists the approximate world position of its
+deepest submerged opening. Check again after the ship moves or you patch a hole. An opening may have
+zero net flow when the levels have equalized. The command lists up to ten nearest ships within 128 blocks.
+Operators can see the ten nearest in the dimension regardless of distance.
 
 ## Config
 
@@ -130,5 +133,6 @@ java -Xms512m -Xmx512m -cp build/seaworthy-bench HullBenchmark
 ```
 
 It measures the background scan separately from a flood step and buoyancy rebuild for a 20% full open hold
-with a keel puncture. The steady case reuses a fixed tilt. The rolling case changes tilt on each update.
+with a keel puncture. The steady case reuses a fixed tilt. The rolling case changes tilt on one axis.
+The combined case adds independent pitch so rows no longer project to identical heights.
 Times exclude world sampling, Sable region registration, rendering, and the rest of the game tick.

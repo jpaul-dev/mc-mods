@@ -30,12 +30,14 @@ public final class WaterPlane {
     public static final class Cache {
         private final HullAnalysis.Result hull;
         private final WaterPlane[] planes;
+        private final int[][] rows;
         private Up current;
         private final Apertures[] apertures;
 
         public Cache(HullAnalysis.Result hull) {
             this.hull = hull;
             planes = new WaterPlane[hull.compartments().size()];
+            rows = new int[planes.length][];
             apertures = new Apertures[planes.length];
         }
 
@@ -49,7 +51,11 @@ public final class WaterPlane {
                 java.util.Arrays.fill(planes, null);
                 current = up;
             }
-            if (planes[k] == null) planes[k] = new WaterPlane(hull.grid(), hull.compartments().get(k), up);
+            if (planes[k] == null) {
+                Compartment c = hull.compartments().get(k);
+                if (rows[k] == null) rows[k] = rows(hull.grid(), c);
+                planes[k] = new WaterPlane(hull.grid(), c, up, rows[k]);
+            }
             return planes[k];
         }
     }
@@ -84,8 +90,27 @@ public final class WaterPlane {
     private final Up up;
     private final int offset;
     private final double[] curve;
+    private final int[] rows;
+
+    // Offsets into the sorted cell array. All cells of a run have the same free volume.
+    private static int[] rows(HullGrid grid, Compartment room) {
+        int[] cells = room.cells();
+        HullAnalysis.IntList starts = new HullAnalysis.IntList();
+        for (int i = 0; i < cells.length;) {
+            starts.add(i);
+            int first = cells[i++];
+            while (i < cells.length && cells[i] == cells[i - 1] + 1 && grid.air(cells[i]) == grid.air(first)) i++;
+        }
+        starts.add(cells.length);
+        return starts.toArray();
+    }
 
     public WaterPlane(HullGrid grid, Compartment c, Up up) {
+        this(grid, c, up, rows(grid, c));
+    }
+
+    private WaterPlane(HullGrid grid, Compartment c, Up up, int[] rows) {
+        this.rows = rows;
         this.grid = grid;
         this.c = c;
         this.up = up;
@@ -99,24 +124,39 @@ public final class WaterPlane {
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         int[] cells = c.cells();
         // Cells are in grid order. Within a continuous row the projected extremes are its two ends.
-        for (int k = 0; k < cells.length;) {
-            int i = cells[k++];
-            while (k < cells.length && cells[k] == cells[k - 1] + 1) k++;
-            int a = base(i), b = base(cells[k - 1]);
+        for (int r = 1; r < rows.length; r++) {
+            int a = base(cells[rows[r - 1]]), b = base(cells[rows[r] - 1]);
             min = Math.min(min, Math.min(a, b));
             max = Math.max(max, Math.max(a, b));
         }
         offset = min;
         curve = new double[max - min + RESOLUTION + 1];
-        for (int k = 0; k < cells.length;) {
-            int i = cells[k], x = grid.x(i);
-            double y = up.y() * (grid.y(i) + .5), z = up.z() * (grid.z(i) + .5);
-            do {
-                int h = bucket(up.x() * (x++ + .5) + y + z) - offset;
-                double air = grid.air(cells[k++]);
-                curve[h] += air;
-                curve[h + RESOLUTION] -= air;
-            } while (k < cells.length && cells[k] == cells[k - 1] + 1);
+        for (int r = 1; r < rows.length; r++) {
+            int first = cells[rows[r - 1]], length = rows[r] - rows[r - 1];
+            double air = grid.air(first);
+            if (air == 0) continue;
+            // Consecutive equal rows project identically during pure roll.
+            if (up.z() == 0) {
+                int start = r;
+                while (r + 1 < rows.length && rows[r + 1] - rows[r] == length
+                        && cells[rows[r]] == cells[rows[r - 1]] + grid.sx
+                        && grid.y(cells[rows[r]]) == grid.y(first) && grid.air(cells[rows[r]]) == grid.air(first)) r++;
+                air *= r - start + 1;
+            }
+            double x = grid.x(first) + .5;
+            double y = up.y() * (grid.y(first) + .5), z = up.z() * (grid.z(first) + .5);
+            // Near level, several neighbours can land in one height bucket. Count them together.
+            int a = bucket(up.x() * x + y + z);
+            if (a == bucket(up.x() * (x + length - 1) + y + z)) {
+                curve[a - min] += air * length;
+                curve[a - min + RESOLUTION] -= air * length;
+            } else {
+                for (int j = 0; j < length; j++) {
+                    int h = bucket(up.x() * (x + j) + y + z) - min;
+                    curve[h] += air;
+                    curve[h + RESOLUTION] -= air;
+                }
+            }
         }
         double area = 0, v = 0;
         for (int k = 0; k < curve.length; k++) {
@@ -124,6 +164,26 @@ public final class WaterPlane {
             curve[k] = v;
             v += area / RESOLUTION;
         }
+    }
+
+    /** Mark submerged runs in bulk and return only cells intersecting the visible water surface. */
+    public int[] surfaceCells(double h, boolean saturated, java.util.BitSet full) {
+        double radius = (Math.abs(up.x()) + Math.abs(up.y()) + Math.abs(up.z())) * .5;
+        HullAnalysis.IntList visible = new HullAnalysis.IntList();
+        for (int r = 1; r < rows.length; r++) {
+            int first = c.cells()[rows[r - 1]], last = c.cells()[rows[r] - 1];
+            if (grid.air(first) <= 0) continue;
+            double a = up.centre(grid, first), b = up.centre(grid, last);
+            if (saturated || h >= Math.max(a, b) + .505) full.set(first, last + 1);
+            if (h > Math.max(a, b) + Math.max(radius, .505) || h <= Math.min(a, b) - radius) continue;
+            for (int i = first; i <= last; i++) {
+                double centre = up.centre(grid, i);
+                if (fraction(h, centre) >= 1) full.set(i);
+                double d = h - centre;
+                if (d > -radius && d <= radius) visible.add(i);
+            }
+        }
+        return visible.toArray();
     }
 
     private int base(int i) {

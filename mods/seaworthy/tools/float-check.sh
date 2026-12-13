@@ -35,7 +35,7 @@ check() { # name value expected tolerance
     fi
 }
 height() { rcon 'sable info @l' | grep -E 'Position' | sed -E 's/.*Position: *//' | awk '{print $2}'; }
-flooded() { rcon 'seaworthy status' | grep -E '#1' | sed -E 's/.*#1: *([0-9]+)%.*/\1/'; }
+flooded() { rcon 'seaworthy status' | grep -E '#1' | sed -E 's/.*#1: *[<>]?([0-9]+)%.*/\1/'; }
 
 volume() { rcon 'seaworthy status' | sed -nE 's/.*#1: .*flooded \(([0-9.]+) of .*/\1/p'; }
 finish() {
@@ -137,6 +137,10 @@ fi
 rcon "setblock $((PLOT + 7)) 128 $((PLOT + 5)) minecraft:air" >/dev/null
 sleep 60
 PART="$(flooded)"
+if ! rcon 'seaworthy status' | grep -q 'Deepest submerged opening near'; then
+    echo "FAIL no submerged opening location for the keel breach"
+    FAILED=1
+fi
 if [ "${PART:-0}" -gt 0 ] && [ "${PART:-0}" -lt 30 ]; then
     echo "PASS flooding is gradual: $PART% after 60s"
 else
