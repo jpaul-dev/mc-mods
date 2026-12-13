@@ -109,3 +109,17 @@ from `./gradlew :seaworthy:build`.
   does that with vanilla's terrain renderer, so Seaworthy adds it to Sodium's and to the terrain programs Iris builds
   from a shader pack. Other renderers, such as Embeddium, still show the sea inside hulls, though you can't swim in it.
   A shader pack's own effects that read the water elsewhere, such as reflections drawn later, may still show it.
+
+## Measuring hull performance
+
+Run the standalone benchmark from the repository root with JDK 21.
+
+```sh
+mkdir -p build/seaworthy-bench
+javac -d build/seaworthy-bench mods/seaworthy/common/src/main/java/io/github/pirut/seaworthy/hull/*.java mods/seaworthy/tools/HullBenchmark.java
+java -Xms512m -Xmx512m -cp build/seaworthy-bench HullBenchmark
+```
+
+It measures the background scan separately from a flood step and buoyancy rebuild for a 20% full open hold
+with a keel puncture. The steady case reuses a fixed tilt. The rolling case changes tilt on each update.
+Times exclude world sampling, Sable region registration, rendering, and the rest of the game tick.

@@ -156,8 +156,8 @@ public final class HullAnalysis {
         byte[] normal = new byte[n];
         java.util.Arrays.fill(normal, (byte) -1);
         if (width <= 0) return normal;
-        int[][] gap = new int[3][n];
-        for (int[] g : gap) java.util.Arrays.fill(g, Integer.MAX_VALUE);
+        byte[][] gap = new byte[3][n];
+        for (byte[] g : gap) Arrays.fill(g, Byte.MAX_VALUE);
         for (int y = 0; y < grid.sy; y++)
             for (int z = 0; z < grid.sz; z++) gapLine(grid, gap[0], grid.sx, i -> grid.index(i, 0, 0), grid.index(0, y, z));
         for (int x = 0; x < grid.sx; x++)
@@ -177,14 +177,15 @@ public final class HullAnalysis {
     }
 
     /** Fills {@code gap} along one line with the length of the run of open cells each cell is in, if walled at both ends. */
-    private static void gapLine(HullGrid grid, int[] gap, int length, java.util.function.IntUnaryOperator offset, int base) {
+    private static void gapLine(HullGrid grid, byte[] gap, int length, java.util.function.IntUnaryOperator offset, int base) {
         int last = -1; // position of the last wall on this line
         for (int p = 0; p <= length; p++) {
             boolean wall = p < length && grid.wall(base + offset.applyAsInt(p));
             if (p < length && !wall) continue;
             int run = p - last - 1;
-            if (last >= 0 && p < length && run > 0) {
-                for (int q = last + 1; q < p; q++) gap[base + offset.applyAsInt(q)] = run;
+            // Configured widths are 0..4. Longer spans only need to compare wider than the hole.
+            if (last >= 0 && p < length && run > 0 && run < Byte.MAX_VALUE) {
+                for (int q = last + 1; q < p; q++) gap[base + offset.applyAsInt(q)] = (byte) run;
             }
             last = p;
         }

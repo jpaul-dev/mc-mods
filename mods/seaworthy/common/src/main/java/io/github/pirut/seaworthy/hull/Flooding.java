@@ -19,29 +19,29 @@ public final class Flooding {
     /** Outside levels and the internal surface use the same world-up coordinates, relative to the grid. */
     public static void advance(HullAnalysis.Result hull, double[] volumes, double[][] outside, WaterPlane.Up up,
                                double gravity, double discharge, double seconds) {
+        advance(hull, volumes, outside, up, gravity, discharge, seconds, new WaterPlane.Cache(hull));
+    }
+
+    public static void advance(HullAnalysis.Result hull, double[] volumes, double[][] outside, WaterPlane.Up up,
+                               double gravity, double discharge, double seconds, WaterPlane.Cache cache) {
         if (discharge <= 0 || seconds <= 0) return;
         HullGrid grid = hull.grid();
         List<Compartment> rooms = hull.compartments();
-        WaterPlane[] planes = new WaterPlane[rooms.size()];
         for (int i = 0; i < rooms.size(); i++) {
-            if (!rooms.get(i).sealed()) planes[i] = new WaterPlane(grid, rooms.get(i), up);
-        }
-        for (HullAnalysis.Spill spill : hull.spills()) {
-            int a = spill.a(), b = spill.b();
-            if (planes[a] == null) planes[a] = new WaterPlane(grid, rooms.get(a), up);
-            if (planes[b] == null) planes[b] = new WaterPlane(grid, rooms.get(b), up);
+            Compartment c = rooms.get(i);
+            if (!c.sealed()) cache.openings(i).sample(grid, c, up, outside[i]);
         }
         double scale = discharge * Math.sqrt(2 * gravity) * seconds / SUB_STEPS;
         for (int s = 0; s < SUB_STEPS; s++) {
             for (int i = 0; i < rooms.size(); i++) {
                 Compartment c = rooms.get(i);
                 if (c.sealed()) continue;
-                volumes[i] = exchange(grid, c, volumes[i], outside[i], planes[i], up, scale);
+                volumes[i] = exchange(grid, c, volumes[i], outside[i], cache.get(i, up), up, scale, cache.openings(i));
             }
             for (HullAnalysis.Spill spill : hull.spills()) {
                 int a = spill.a(), b = spill.b();
                 if (volumes[a] == 0 && volumes[b] == 0) continue;
-                double ha = planes[a].height(volumes[a]), hb = planes[b].height(volumes[b]);
+                double ha = cache.get(a, up).height(volumes[a]), hb = cache.get(b, up).height(volumes[b]);
                 if (ha < hb) {
                     int tmp = a; a = b; b = tmp;
                     double h = ha; ha = hb; hb = h;
@@ -55,7 +55,7 @@ public final class Flooding {
                 // or transfer the same water twice when several faces share a partition.
                 double lo = 0, hi = transfer;
                 for (int j = 0; j < 32; j++) {
-                    if (planes[a].height(volumes[a] - transfer) >= Math.max(sill, planes[b].height(volumes[b] + transfer))) {
+                    if (cache.get(a, up).height(volumes[a] - transfer) >= Math.max(sill, cache.get(b, up).height(volumes[b] + transfer))) {
                         lo = transfer;
                         if (lo == hi) break;
                     } else {
@@ -79,9 +79,13 @@ public final class Flooding {
         return (drowned * Math.sqrt(head) + (2.0 / 3) * (head * Math.sqrt(head) - upper * Math.sqrt(upper))) / span;
     }
 
-    private static double rate(HullGrid grid, Compartment c, double inside, double[] outside, WaterPlane.Up up) {
+    private static double rate(HullGrid grid, Compartment c, double inside, double[] outside, WaterPlane.Up up,
+                               WaterPlane.Apertures openings) {
         double sum = 0;
-        for (int i = 0; i < outside.length; i++) {
+        boolean skipDry = openings != null && inside <= openings.lowestDry;
+        int n = skipDry ? openings.count : outside.length;
+        for (int j = 0; j < n; j++) {
+            int i = skipDry ? openings.wet[j] : j;
             Breach b = c.breaches().get(i);
             double span = up.span(b);
             double sill = up.face(grid, b) - .5 * span;
@@ -92,17 +96,17 @@ public final class Flooding {
     }
 
     private static double exchange(HullGrid grid, Compartment c, double v, double[] outside,
-                                   WaterPlane plane, WaterPlane.Up up, double scale) {
-        double delta = scale * rate(grid, c, plane.height(v), outside, up);
+                                   WaterPlane plane, WaterPlane.Up up, double scale, WaterPlane.Apertures openings) {
+        double delta = scale * rate(grid, c, plane.height(v), outside, up, openings);
         double next = Math.clamp(v + delta, 0, c.capacity());
         if (next == v) return v;
         // Fast leaks and small rooms can cross equilibrium in one substep. Bracket the first
         // zero of the combined flow, including a dry side opening that stops draining at its sill.
-        double end = rate(grid, c, plane.height(next), outside, up);
+        double end = rate(grid, c, plane.height(next), outside, up, openings);
         if (end * delta > 0) return next;
         for (int i = 0; i < 40; i++) {
             double mid = (v + next) * .5;
-            if (rate(grid, c, plane.height(mid), outside, up) * delta > 0) v = mid;
+            if (rate(grid, c, plane.height(mid), outside, up, openings) * delta > 0) v = mid;
             else next = mid;
         }
         return next;
@@ -114,7 +118,7 @@ public final class Flooding {
         WaterPlane plane = new WaterPlane(grid, c, WaterPlane.Up.LEVEL);
         double scale = Math.max(0, discharge) * Math.sqrt(2 * gravity) * seconds / SUB_STEPS;
         for (int s = 0; s < SUB_STEPS; s++) {
-            volume = exchange(grid, c, volume, outside, plane, WaterPlane.Up.LEVEL, scale);
+            volume = exchange(grid, c, volume, outside, plane, WaterPlane.Up.LEVEL, scale, null);
         }
         return volume;
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.5
+
+- Precompute rows of equal displacement during the background scan. Only cells near the surface need individual flood calculations.
+- Reuse the volume curve until the hull tilts, skip dry openings below the spill threshold and reuse server buoyancy buffers.
+- Reduce temporary hull analysis memory and avoid a grid-sized client allocation on each surface update.
+
 ## 0.1.0-alpha.4
 
 - Side openings start leaking as soon as their lower edge goes under water. Fast leaks stop at equilibrium.

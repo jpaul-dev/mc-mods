@@ -86,7 +86,7 @@ final class ShipHull {
     private boolean failed;
 
     private final List<WaterOcclusionRegion> regions = new ArrayList<>();
-    private java.util.BitSet flooded = new java.util.BitSet();
+    private java.util.BitSet flooded = new java.util.BitSet(), scratch = new java.util.BitSet();
     private double[] lastVolumes = new double[0];
     private WaterPlane.Up lastUp = WaterPlane.Up.LEVEL;
     private long lastBuild;
@@ -103,7 +103,8 @@ final class ShipHull {
     private Lumps lumps = Lumps.NONE;
     private @Nullable SeaWake wake;
 
-    private record Scan(HullSnapshot snapshot, HullAnalysis.Result result, double[] volume) {
+    private record Scan(HullSnapshot snapshot, HullAnalysis.Result result, double[] volume,
+                        WaterPlane.Cache planes, @Nullable Lumps.Plan plan) {
         HullGrid grid() {
             return snapshot.grid();
         }
@@ -183,7 +184,8 @@ final class ShipHull {
                 int holeWidth = config.maxHoleWidth();
                 pending = CompletableFuture.supplyAsync(() -> {
                     HullAnalysis.Result result = HullAnalysis.analyze(snapshot.grid(), holeWidth);
-                    return new Scan(snapshot, result, new double[result.compartments().size()]);
+                    return new Scan(snapshot, result, new double[result.compartments().size()],
+                            new WaterPlane.Cache(result), client ? null : new Lumps.Plan(result, config.maxLumps()));
                 }, ANALYSIS);
             }
         }
@@ -201,7 +203,7 @@ final class ShipHull {
         if (client) leakEffects(s, now);
         int cooldown = s.grid().volume() > 2_000_000 ? 20 : s.grid().volume() > 200_000 ? 8 : 2;
         if (stale || (now - lastBuild >= cooldown && changed(s))) {
-            rebuild(s, config);
+            rebuild(s);
             lastBuild = now;
             stale = false;
         }
@@ -321,7 +323,7 @@ final class ShipHull {
             active |= leaks[k] > 0 || s.volume()[k] > 0;
         }
         if (!active) return;
-        Flooding.advance(s.result(), s.volume(), outside, up, GRAVITY, DISCHARGE * config.floodSpeed(), seconds);
+        Flooding.advance(s.result(), s.volume(), outside, up, GRAVITY, DISCHARGE * config.floodSpeed(), seconds, s.planes());
     }
 
     private boolean changed(Scan s) {
@@ -342,36 +344,41 @@ final class ShipHull {
     }
 
     /** Lift, swimming and the visible surface all use the same distribution of water. */
-    private void rebuild(Scan s, SeaworthyConfig config) {
+    private void rebuild(Scan s) {
         HullGrid g = s.grid();
         BlockPos o = s.origin();
         List<Compartment> compartments = s.result().compartments();
         lastUp = worldUp();
         lastVolumes = s.volume().clone();
-        float[] wet = new float[g.volume()];
-        java.util.BitSet full = new java.util.BitSet();
-        if (client) {
+        java.util.BitSet full = scratch;
+        if (s.plan() != null) {
+            lumps = s.plan().update(lastVolumes, lastUp, s.planes(), full);
+        } else {
+            full.clear();
+
             surfaces = new int[compartments.size()][];
             heights = new double[compartments.size()];
-        }
-        double radius = (Math.abs(lastUp.x()) + Math.abs(lastUp.y()) + Math.abs(lastUp.z())) * .5;
-        for (int k = 0; k < compartments.size(); k++) {
-            if (lastVolumes[k] <= 0) continue;
-            Compartment c = compartments.get(k);
-            WaterPlane plane = new WaterPlane(g, c, lastUp);
-            plane.wetness(lastVolumes[k], wet);
-            for (int i : c.cells()) if (wet[i] >= 1) full.set(i);
-            if (client) {
+            double radius = (Math.abs(lastUp.x()) + Math.abs(lastUp.y()) + Math.abs(lastUp.z())) * .5;
+            for (int k = 0; k < compartments.size(); k++) {
+                if (lastVolumes[k] <= 0) continue;
+                Compartment c = compartments.get(k);
+                WaterPlane plane = s.planes().get(k, lastUp);
                 double h = plane.height(lastVolumes[k]);
                 heights[k] = h;
-                surfaces[k] = java.util.Arrays.stream(c.cells()).filter(i -> {
-                    double d = h - lastUp.centre(g, i);
-                    return g.air(i) > 0 && d > -radius && d <= radius;
-                }).toArray();
+                boolean saturated = lastVolumes[k] >= c.capacity();
+                java.util.stream.IntStream.Builder visible = java.util.stream.IntStream.builder();
+                for (int i : c.cells()) {
+                    if (g.air(i) == 0) continue;
+                    double centre = lastUp.centre(g, i);
+                    if (saturated || plane.fraction(h, centre) >= 1) full.set(i);
+                    double d = h - centre;
+                    if (d > -radius && d <= radius) visible.add(i);
+                }
+                surfaces[k] = visible.build().toArray();
             }
         }
-        if (!client) lumps = Lumps.build(s.result(), wet, Lumps.sizeFor(s.result(), config.maxLumps()));
         if (!stale && flooded.equals(full)) return;
+        scratch = flooded;
         flooded = full;
 
         WaterOcclusionContainer<?> occlusion = WaterOcclusionContainer.getContainer(level);
@@ -449,7 +456,7 @@ final class ShipHull {
             List<Breach> breaches = c.breaches();
             if (leaks[k] == 0 || breaches.isEmpty() || s.volume()[k] >= c.capacity()) continue;
             WaterPlane.Up up = worldUp();
-            double inside = new WaterPlane(g, c, up).height(s.volume()[k]);
+            double inside = s.planes().get(k, up).height(s.volume()[k]);
             int start = level.random.nextInt(breaches.size());
             int shown = 0;
             for (int j = 0; j < Math.min(breaches.size(), LEAK_CHECKS) && shown < LEAK_SHOWN; j++) {
