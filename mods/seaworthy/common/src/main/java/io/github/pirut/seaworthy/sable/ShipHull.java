@@ -129,6 +129,15 @@ final class ShipHull {
         return sample;
     }
 
+    boolean inside(BlockPos pos) {
+        Scan s = scan;
+        if (s == null) return false;
+        BlockPos local = pos.subtract(s.origin());
+        HullGrid g = s.grid();
+        return g.inBounds(local.getX(), local.getY(), local.getZ())
+                && s.result().inside(g.index(local.getX(), local.getY(), local.getZ()));
+    }
+
     void markDirty() {
         dirty = true;
         failed = false;

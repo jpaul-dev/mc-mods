@@ -5,6 +5,8 @@ import dev.ryanhcode.sable.api.sublevel.SubLevelObserver;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import io.github.pirut.seaworthy.net.FloodSyncPayload;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
@@ -40,6 +42,17 @@ public final class ShipTracker implements SubLevelObserver {
 
     public static @Nullable ShipTracker of(Level level) {
         return TRACKERS.get(level);
+    }
+
+    /** Whether an open pipe intake sits in a compartment instead of the surrounding ocean. */
+    public static boolean insideHold(Level level, BlockPos pos) {
+        SubLevelContainer container = SubLevelContainer.getContainer(level);
+        if (container == null || !container.inBounds(pos)) return false;
+        var plot = container.getPlot(new ChunkPos(pos));
+        ShipTracker tracker = of(level);
+        if (plot == null || tracker == null) return false;
+        ShipHull hull = tracker.hull(plot.getSubLevel().getUniqueId());
+        return hull != null && hull.inside(pos);
     }
 
     /** Called when a block in a ship changes. */

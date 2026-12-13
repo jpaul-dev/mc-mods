@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0-alpha.4
+
+- Side openings start leaking as soon as their lower edge goes under water. Fast leaks stop at equilibrium.
+- Low bulkheads hold back water until it spills over, even on open decks. The two sides can drain independently.
+- Narrow pontoons retain their air after a puncture. Partial blocks, waterlogged cells and small changes in flood
+  volume now contribute correctly to the buoyancy calculation.
+- Floodwater follows the low side through a roll. Water surfaces are clipped to each cell, including on capsized ships.
+- The server sends water, pump activity and net flow to the goggles. Update clients and servers together.
+- Open pipe intakes in dry hold cells no longer draw ocean water through the hull on NeoForge.
+- The live server check now tests repairs and can exercise an actual Create pump.
+
 ## 0.1.0-alpha.3
 
 - Fixed the sea still showing inside hulls with Sodium in alpha.2. The ship's dry space was drawn without the
