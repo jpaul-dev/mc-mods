@@ -3,6 +3,7 @@
 # checks the heights. Exits non-zero if a check fails. Takes about 8 minutes and needs JAVA_HOME set to Java 21.
 #
 #   mods/seaworthy/tools/float-check.sh
+# Set FLEET_CHECK=1 for the 25-boat benchmark instead of the single-ship damage tests.
 # Optional: set CREATE_JAR and AERONAUTICS_JAR to installed NeoForge jar paths to exercise the live pump too.
 #
 # It uses its own game folder and world (neoforge/run-floatcheck, deleted first), and downloads Sable from the same
@@ -93,6 +94,45 @@ rcon "sable assemble area $X 60 $((Z - 5)) $((X + 14)) 68 $((Z + 5))" >/dev/null
 sleep 30
 check "sealed hull floats" "$(height)" "$EXPECT_SEALED" "$TOLERANCE"
 check "sealed hull is dry" "$(flooded)" 0 0
+
+# Use an elevated basin so the fleet does not depend on coastline shape.
+if [[ "${FLEET_CHECK:-0}" == 1 ]]; then
+    rcon 'forceload add -64 -48 63 47' 'gamerule commandModificationBlockLimit 500000' 'gamerule doMobSpawning false' 'tick rate 40'
+    sleep 7
+    rcon 'fill -59 160 -39 59 180 39 minecraft:stone hollow' 'fill -58 161 -38 58 180 38 water'
+    blocks=(); ships=()
+    for x in -53 -35 -17 1 19 37; do
+        for z in -32 -15 2 19; do
+            blocks+=("fill $x 177 $z $((x+14)) 185 $((z+10)) oak_planks hollow" "fill $((x+1)) 185 $((z+1)) $((x+13)) 185 $((z+9)) air")
+            ships+=("sable assemble area $x 177 $z $((x+14)) 185 $((z+10))")
+        done
+    done
+    rcon "${blocks[@]}"
+    rcon "${ships[@]}"
+    sleep 12
+    for n in 1 2 3; do
+        rcon 'tick sprint 1200t'
+        for i in {1..120}; do
+            sleep 1
+            if [[ $(grep -c 'Sprint completed' "$LOG") -ge $n ]]; then break; fi
+        done
+        if [[ $(grep -c 'Sprint completed' "$LOG") -lt $n ]]; then
+            echo "FAIL fleet sprint timed out"
+            exit 1
+        fi
+        grep 'Sprint completed' "$LOG" | tail -1
+        rcon 'tick query'
+    done
+    report="$(rcon 'seaworthy fleet')"
+    echo "$report"
+    if [[ "$report" != *"25 tracked, 0 without a current scan. 0 of 25 holds wet,"* ]] ||
+            ! grep -qE '[1-9][0-9]* reused' <<<"$report" ||
+            grep -qE 'Seaworthy stopped|Couldn.t work out' "$LOG"; then
+        echo "FAIL expected 25 dry holds and stationary sample reuse"
+        exit 1
+    fi
+    exit "$FAILED"
+fi
 
 rcon "setblock $((PLOT + 7)) 128 $((PLOT + 5)) minecraft:air" >/dev/null
 sleep 60

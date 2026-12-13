@@ -23,9 +23,38 @@ public final class StatusCommand {
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("seaworthy").then(Commands.literal("status").executes(context -> {
-            return status(context.getSource());
-        })));
+        dispatcher.register(Commands.literal("seaworthy")
+                .then(Commands.literal("status").executes(context -> status(context.getSource())))
+                .then(Commands.literal("fleet").requires(source -> source.hasPermission(2))
+                        .executes(context -> fleet(context.getSource()))));
+    }
+
+    private static int fleet(CommandSourceStack source) {
+        ShipTracker tracker = ShipTracker.of(source.getLevel());
+        List<ShipHull> hulls = new ArrayList<>();
+        if (tracker != null) tracker.forEachHull(hulls::add);
+        int holds = 0, wet = 0, leaks = 0, pending = 0;
+        double water = 0, rate = 0;
+        long fresh = 0, reused = 0;
+        for (ShipHull hull : hulls) {
+            if (!hull.readyForReadings()) pending++;
+            fresh += hull.samples();
+            reused += hull.reused();
+            for (var hold : hull.status()) {
+                holds++;
+                if (hold.volume() > 0) wet++;
+                water += hold.volume();
+                leaks += hold.leaks();
+                rate += hold.rate();
+            }
+        }
+        String line = String.format(Locale.ROOT,
+                "%d tracked, %d without a current scan. %d of %d holds wet, %.2f m³ (%+.2f m³/s), %d submerged openings. "
+                        + "Buoyancy since load: %d fresh, %d reused (%.1f%%).",
+                hulls.size(), pending, wet, holds, water, rate, leaks, fresh, reused,
+                100.0 * reused / Math.max(1L, fresh + reused));
+        source.sendSuccess(() -> Component.literal(line), false);
+        return hulls.size();
     }
 
     private static int status(CommandSourceStack source) {

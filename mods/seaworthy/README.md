@@ -112,6 +112,15 @@ from `./gradlew :seaworthy:build`.
 
 ## Measuring hull performance
 
+Operators can run `/seaworthy fleet` for a dimension-wide count of ships, wet holds, submerged openings,
+net flow and buoyancy samples. The counters cover currently loaded ships since each was loaded. At rest,
+each ship refreshes its water readings every four ticks. A pose change or rebuilt hull forces a fresh sample.
+Physics still applies the forces every step.
+
+Run `FLEET_CHECK=1 mods/seaworthy/tools/float-check.sh` to add 24 boats beside the single-boat test
+in a separate elevated basin. This mode runs three 1,200-tick sprints and checks that all 25 holds stay
+dry and the server reuses samples. Compare times on the same hardware with matching mods.
+
 Run the standalone benchmark from the repository root with JDK 21.
 
 ```sh

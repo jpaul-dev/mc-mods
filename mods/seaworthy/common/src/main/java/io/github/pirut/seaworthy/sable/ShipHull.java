@@ -1,6 +1,7 @@
 package io.github.pirut.seaworthy.sable;
 
 import dev.ryanhcode.sable.companion.math.BoundingBox3ic;
+import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.SubLevel;
@@ -93,7 +94,17 @@ final class ShipHull {
     private boolean stale;
     private int[] pumpsRunning = new int[0], leaks = new int[0];
     private double[] rates = new double[0];
-    private List<Reading> sent = List.of();
+    private Reading[] sent = new Reading[0];
+    private java.util.Set<UUID> recipients = java.util.Set.of();
+    private double[] before = new double[0];
+    private double[][] outside = new double[0][];
+    private final Pose3d sampledPose = new Pose3d();
+    private long samples, reused;
+
+    long samples() { return samples; }
+    long reused() { return reused; }
+
+    private double sampledBuoyancy = Double.NaN;
     private long lastSync;
     private int[][] surfaces = new int[0][];
     private double[] heights = new double[0];
@@ -195,7 +206,7 @@ final class ShipHull {
 
         if (!client && now % FLOOD_INTERVAL == phase) {
             double seconds = FLOOD_INTERVAL / 20.0;
-            double[] before = s.volume().clone();
+            System.arraycopy(s.volume(), 0, before, 0, before.length);
             if (config.flooding()) flood(s, config, seconds);
             pumpOut(s, config, seconds);
             for (int k = 0; k < rates.length; k++) rates[k] = (s.volume()[k] - before[k]) / seconds;
@@ -210,7 +221,21 @@ final class ShipHull {
 
         if (!client) {
             if (wake != null && wake.run((ServerLevel) level)) wake = null;
-            sample = Buoyancy.sample(subLevel, s.origin(), lumps, probe, config);
+            // Moving hulls and rebuilt force samples always read the sea immediately.
+            // Even at rest, refresh every four ticks to catch changes in the surrounding water.
+            Pose3dc pose = subLevel.logicalPose();
+            if (now % FLOOD_INTERVAL == phase || lastBuild == now || sampledBuoyancy != config.buoyancy()
+                    || !sampledPose.position().equals(pose.position())
+                    || !sampledPose.orientation().equals(pose.orientation())
+                    || !sampledPose.rotationPoint().equals(pose.rotationPoint())
+                    || !sampledPose.scale().equals(pose.scale())) {
+                sample = Buoyancy.sample(subLevel, s.origin(), lumps, probe, config);
+                sampledPose.set(pose);
+                sampledBuoyancy = config.buoyancy();
+                samples++;
+            } else {
+                reused++;
+            }
             if (now % FLOOD_INTERVAL == phase) sync(s, now);
             if (now % SAVE_INTERVAL == phase) saveWater(s);
         }
@@ -239,7 +264,9 @@ final class ShipHull {
         rates = new double[n];
         pumpsRunning = new int[n];
         leaks = new int[n];
-        sent = List.of();
+        sent = new Reading[n];
+        before = new double[n];
+        outside = new double[n][];
         stale = true;
     }
 
@@ -309,12 +336,11 @@ final class ShipHull {
 
     private void flood(Scan s, SeaworthyConfig config, double seconds) {
         WaterPlane.Up up = worldUp();
-        double[][] outside = new double[s.volume().length][];
         boolean active = false;
         for (int k = 0; k < outside.length; k++) {
             List<Breach> holes = s.result().compartments().get(k).breaches();
             leaks[k] = 0;
-            outside[k] = new double[holes.size()];
+            if (outside[k] == null) outside[k] = new double[holes.size()];
             for (int b = 0; b < holes.size(); b++) {
                 Breach hole = holes.get(b);
                 outside[k][b] = outsideSurface(s, hole, up);
@@ -505,20 +531,29 @@ final class ShipHull {
     /** Send the last trickle and the final dry state too. Periodic snapshots cover newly tracking players. */
     private void sync(Scan s, long now) {
         if (!(subLevel instanceof ServerSubLevel server) || !(level instanceof ServerLevel serverLevel)) return;
-        if (server.getTrackingPlayers().isEmpty()) {
-            sent = List.of();
+        var players = server.getTrackingPlayers();
+        if (players.isEmpty()) {
+            recipients = java.util.Set.of();
             return;
         }
-        List<Reading> readings = new ArrayList<>();
+        // Periodic full snapshots also repair a missed packet during client plot assembly.
+        boolean full = now - lastSync >= 60 || !recipients.containsAll(players);
+        if (recipients.size() != players.size() || full) recipients = java.util.Set.copyOf(players);
+        if (full) lastSync = now;
+        List<Reading> readings = null;
         HullGrid g = s.grid();
-        for (int k = 0; k < s.volume().length; k++) {
-            int a = s.result().compartments().get(k).anchor();
-            long anchor = s.origin().offset(g.x(a), g.y(a), g.z(a)).asLong();
-            readings.add(new Reading(anchor, (float) s.volume()[k], leaks[k], pumpsRunning[k], (float) rates[k]));
+        for (int k = 0; k < sent.length; k++) {
+            Reading r = sent[k];
+            if (r == null || r.volume() != (float) s.volume()[k] || r.leaks() != leaks[k]
+                    || r.pumps() != pumpsRunning[k] || r.netRate() != (float) rates[k]) {
+                int a = s.result().compartments().get(k).anchor();
+                long anchor = s.origin().offset(g.x(a), g.y(a), g.z(a)).asLong();
+                r = sent[k] = new Reading(anchor, (float) s.volume()[k], leaks[k], pumpsRunning[k], (float) rates[k]);
+            } else if (!full) continue;
+            if (readings == null) readings = new ArrayList<>();
+            readings.add(r);
         }
-        if (now - lastSync < 60 && readings.equals(sent)) return;
-        sent = readings;
-        lastSync = now;
+        if (readings == null) return;
         for (int i = 0; i < readings.size(); i += FloodSyncPayload.MAX_ENTRIES) {
             FloodSyncPayload payload = new FloodSyncPayload(subLevel.getUniqueId(),
                     readings.subList(i, Math.min(readings.size(), i + FloodSyncPayload.MAX_ENTRIES)));
@@ -567,7 +602,10 @@ final class ShipHull {
         flooded.clear();
         surfaces = new int[0][];
         lastVolumes = new double[0];
-        sent = List.of();
+        sent = new Reading[0];
+        recipients = java.util.Set.of();
+        outside = new double[0][];
+        before = new double[0];
         lumps = Lumps.NONE;
         sample = Buoyancy.Sample.NONE;
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.6
+
+- Reuse buoyancy samples for stationary ships for up to three intervening ticks. Reuse breach and flow buffers.
+- Send changed holds between full updates. New observers get a full report on the next sync.
+- Add the operator command `/seaworthy fleet` and an optional 25-boat server benchmark.
+
 ## 0.1.0-alpha.5
 
 - Precompute rows of equal displacement during the background scan. Only cells near the surface need individual flood calculations.
