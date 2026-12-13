@@ -188,4 +188,26 @@ class ShipSystemsTest {
             assertEquals(v, sum, 1e-4);
         }
     }
+
+    @Test
+    void aPunctureDoesNotEraseTheAirInANarrowPontoon() {
+        HullGrid g = new HullGrid(10, 5, 5);
+        box(g, 1, 1, 1, 8, 3, 3, true);
+        clear(g, 1, 2, 2);
+        HullAnalysis.Result r = HullAnalysis.analyze(g, 2);
+        assertEquals(6, r.interiorCells());
+        assertEquals(1, r.compartments().getFirst().breaches().size());
+        clear(g, 8, 2, 2);
+        assertEquals(0, HullAnalysis.analyze(g, 2).interiorCells(), "an open-ended tunnel is sea");
+    }
+
+    @Test
+    void aSingleCellKeelHoleDoesNotEraseANarrowVerticalTank() {
+        HullGrid g = new HullGrid(5, 10, 5);
+        box(g, 1, 1, 1, 3, 8, 3, true);
+        clear(g, 2, 1, 2);
+        HullAnalysis.Result r = HullAnalysis.analyze(g, 2);
+        assertEquals(6, r.interiorCells());
+        assertEquals(1, r.compartments().getFirst().breaches().size());
+    }
 }

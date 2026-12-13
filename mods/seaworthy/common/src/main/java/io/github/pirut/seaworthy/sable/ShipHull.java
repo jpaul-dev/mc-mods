@@ -154,6 +154,7 @@ final class ShipHull {
             }
             pending = null;
             if (next != null) adopt(next);
+            else dirty = true;
         }
 
         // A player's game may get the ship's blocks a little after the ship itself, without a block change.
@@ -165,7 +166,10 @@ final class ShipHull {
             lastScan = now;
             HullSnapshot snapshot = HullSnapshot.take(subLevel, config.maxHullCells());
             if (snapshot == null || snapshot.blocks() == 0) {
+                if (scan != null) saveWater(scan);
                 clear();
+                // A new plot may arrive before its chunks. Retry during assembly on either side.
+                dirty = age < 200 && snapshot != null;
             } else {
                 int holeWidth = config.maxHoleWidth();
                 pending = CompletableFuture.supplyAsync(() -> {
@@ -197,7 +201,7 @@ final class ShipHull {
             if (wake != null && wake.run((ServerLevel) level)) wake = null;
             sample = Buoyancy.sample(subLevel, s.origin(), lumps, probe, config);
             if (now % FLOOD_INTERVAL == phase) sync(s, now);
-            if (now % SAVE_INTERVAL == phase % SAVE_INTERVAL) saveWater(s);
+            if (now % SAVE_INTERVAL == phase) saveWater(s);
         }
     }
 
@@ -263,7 +267,6 @@ final class ShipHull {
 
     /** Create pumps running on the ship empty the compartment they're in, or the wettest one they touch. */
     private void pumpOut(Scan s, SeaworthyConfig config, double seconds) {
-        if (pumpsRunning.length != s.volume().length) pumpsRunning = new int[s.volume().length];
         java.util.Arrays.fill(pumpsRunning, 0);
         if (s.snapshot().pumps().length == 0 || config.pumpRate() <= 0) return;
         HullGrid g = s.grid();
@@ -296,6 +299,7 @@ final class ShipHull {
     private void flood(Scan s, SeaworthyConfig config, double seconds) {
         WaterPlane.Up up = worldUp();
         double[][] outside = new double[s.volume().length][];
+        boolean active = false;
         for (int k = 0; k < outside.length; k++) {
             List<Breach> holes = s.result().compartments().get(k).breaches();
             leaks[k] = 0;
@@ -305,7 +309,9 @@ final class ShipHull {
                 outside[k][b] = outsideSurface(s, hole, up);
                 if (outside[k][b] > up.face(s.grid(), hole) - .5 * up.span(hole)) leaks[k]++;
             }
+            active |= leaks[k] > 0 || s.volume()[k] > 0;
         }
+        if (!active) return;
         Flooding.advance(s.result(), s.volume(), outside, up, GRAVITY, DISCHARGE * config.floodSpeed(), seconds);
     }
 
@@ -507,9 +513,13 @@ final class ShipHull {
         }
     }
 
+    boolean readyForReadings() {
+        return scan != null && pending == null && !dirty;
+    }
+
     boolean receive(FloodSyncPayload payload) {
         Scan s = scan;
-        if (s == null || pending != null || dirty) return false;
+        if (!readyForReadings()) return false;
         HullGrid g = s.grid();
         BlockPos o = s.origin();
         for (Reading r : payload.readings()) {

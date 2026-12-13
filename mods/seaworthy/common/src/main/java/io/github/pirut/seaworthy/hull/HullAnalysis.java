@@ -61,18 +61,29 @@ public final class HullAnalysis {
             }
         }
 
-        // 2. Holes that touch the sea are part of the sea too, but the space behind a hole is not: water only gets
-        //    into a hole cell by passing straight through it, along its normal.
-        head = 0;
-        tail = 0;
-        for (int i = 0; i < n; i++) if (outside[i]) queue[tail++] = i;
-        while (head < tail) {
-            int c = queue[head++];
+        // Only the mouth of a puncture belongs to the sea. Following the normal indefinitely
+        // also eats the entire interior of a one- or two-wide pontoon. A straight tunnel open
+        // at both ends, on the other hand, is outside all the way through.
+        for (int q = 0; q < tail; q++) {
+            int c = queue[q];
             for (int d = 1; d < 6; d++) {
-                int nb = grid.neighbour(c, d);
-                if (nb < 0 || outside[nb] || hole[nb] != axis(d) || !grid.open(c, nb, d)) continue;
-                outside[nb] = true;
-                queue[tail++] = nb;
+                int mouth = grid.neighbour(c, d);
+                if (mouth < 0 || outside[mouth] || hole[mouth] != axis(d) || !grid.open(c, mouth, d)) continue;
+                outside[mouth] = true;
+                int end = mouth;
+                while (true) {
+                    int next = grid.neighbour(end, d);
+                    if (next < 0 || !grid.open(end, next, d)) break;
+                    if (outside[next]) {
+                        while (end != mouth) {
+                            outside[end] = true;
+                            end = grid.neighbour(end, d ^ 1);
+                        }
+                        break;
+                    }
+                    if (hole[next] != axis(d)) break;
+                    end = next;
+                }
             }
         }
 

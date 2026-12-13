@@ -16,7 +16,7 @@ final class CreateCompat {
 
     private static Block pump;
     private static Method getSpeed;
-    private static boolean broken;
+    private static boolean warned;
 
     private CreateCompat() {
     }
@@ -28,15 +28,17 @@ final class CreateCompat {
 
     /** How fast a Create machine is turning, in RPM, or 0 if it isn't one. */
     static float speed(BlockEntity entity) {
-        if (entity == null || broken) return 0;
+        if (entity == null || !isPump(entity.getBlockState())) return 0;
         try {
             if (getSpeed == null || !getSpeed.getDeclaringClass().isInstance(entity)) {
                 getSpeed = entity.getClass().getMethod("getSpeed");
             }
-            return getSpeed.invoke(entity) instanceof Float speed ? speed : 0;
+            return getSpeed.invoke(entity) instanceof Number speed ? speed.floatValue() : 0;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            Seaworthy.LOG.warn("Couldn't read how fast a Create pump is turning, so pumps won't work: {}", e.toString());
-            broken = true;
+            if (!warned) {
+                Seaworthy.LOG.warn("Couldn't read a Create pump speed, skipping that pump: {}", e.toString());
+                warned = true;
+            }
             return 0;
         }
     }
