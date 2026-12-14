@@ -12,16 +12,31 @@ Watertight hulls for [Create Aeronautics](https://modrinth.com/mod/create-aerona
   keep the water in one compartment until it tops them. The water inside is drawn at its real level, rising
   smoothly and evenly across the floor (the sea's own surface is at sea level, so Seaworthy draws the top of the
   water inside itself). Patch the hole and the leak stops. Lift the ship out of the
-  water and it drains. The water is saved with the world, so a flooded ship stays flooded across a restart. Water
+  water and it drains down to the lowest open hole. The water is saved with the world, so a flooded ship stays flooded across a restart. Water
   lies flat in the world when the ship leans, and shifts to the low side. In a flooded room you are under water and
   run out of breath. Holes taking on water show spray or bubbles, and you can hear them.
 - **Big ships.** The hull is worked out off the game thread, and buoyancy is spread over at most a few thousand
   points however big the ship gets.
 
-Needs Sable 1.0.4 or later, so it works with every Create Aeronautics release from 1.0.2 to the newest. NeoForge and
-Fabric, Minecraft 1.21.1. Tested in-game with Sable 1.0.4, 1.0.6, 1.1.0, 1.1.3, 1.2.2, 2.0.0 and 2.0.6, Aeronautics
-1.0.2 to 1.3.2, and Create 6.0.9 and 6.0.10. Create is optional; it adds pumps. Install it on the server and on players' games
-(players without it can still join, and just see the water as before).
+## Installation
+
+Use Minecraft 1.21.1 and Java 21. Install Seaworthy alongside Sable on the server and each player's game, or
+in the same profile for single-player. Use matching Seaworthy versions. Alpha.4 changes the flood channel,
+so an older client will miss the server's water levels. Joining without Seaworthy is still optional.
+
+For Create Aeronautics use NeoForge. The server test setup uses NeoForge 21.1.259, Sable 2.0.6, Create 6.0.10
+and Create Aeronautics 1.3.3. A Sable ship also works without Create on NeoForge and Fabric. Create supplies
+mechanical pumps and Engineer's Goggles. Seaworthy does not supply a separate boat assembler.
+
+## Try it on a boat
+
+1. Build a solid 15 × 11 floor with continuous sides several blocks high. Assemble the hull as a moving ship.
+2. Check the hull with Engineer's Goggles or run `/seaworthy status`. The hold should be dry.
+3. Remove one block near the middle of the submerged floor. Water spreads across the low side, the ship sits
+   deeper and the flow reading turns positive. A hole above the sea stays dry until the boat leans or sinks far enough.
+4. Patch the hole. The water already inside stays aboard. Run a mechanical pump in the flooded space to empty it.
+5. Try a transverse wall two blocks high. Break the floor on one side. The second side stays dry until water
+   spills over the wall. A full-height wall isolates both holds.
 
 ## How a hull is worked out
 
@@ -32,23 +47,33 @@ Fabric, Minecraft 1.21.1. Tested in-game with Sable 1.0.4, 1.0.6, 1.1.0, 1.1.3, 
   portholes work. Add blocks to `seaworthy:watertight` or `seaworthy:leaky` with a datapack to change that.
 - A **hole** of up to 2 blocks across (`maxHoleWidth`) is a breach: the compartment behind it floods over time. A
   wider gap is open sea, so a ship missing half a wall fills up as fast as the water can get in.
-- Compartments are the separate dry spaces inside. Each floods on its own.
+- Each low pocket stores its own volume. Open faces above a partition move water in either direction according
+  to the pressure on either side. Partial blocks contribute only their spare volume. Waterlogged blocks and real
+  fluid blocks add no extra capacity.
+- When the hull changes, water follows its old location in the ship. Removing or adding a wall can merge or split
+  pockets. A gap wider than the configured limit exposes cells directly to the ocean.
 
 ## Goggles
 
-Wearing Create's Engineer's Goggles and looking at a block on a ship shows each compartment's flooding and leaks. Whether
-a pump is running only shows in `/seaworthy status`.
+Look at a ship block with Engineer's Goggles to see the flooded percentage, submerged openings, running pumps
+and net flow for each hold. Red means water is rising, green means it is draining and amber marks standing water or
+a submerged opening. Rates are in cubic metres per second. One cubic metre is one full block.
 
 ## Pumps
 
 A running Create mechanical pump on a ship empties the compartment it's in, or the wettest one it touches, overboard.
 It needs no pipes, only rotation, and it can keep up with a leak if it's fast enough. Check on it with
-`/seaworthy status`. This needs Create, so there's nothing to place on Fabric without a Create port.
+`/seaworthy status`. At the default settings a 128 RPM pump removes 8 m³/s. Either direction of rotation works.
+The NeoForge integration prevents an open intake in an air cell inside a hold from drawing the surrounding
+ocean through the hull. Pipes outside and existing fluid blocks in the plot still use Create's fluid system.
 
 ## Commands
 
-`/seaworthy status` lists each ship's compartments, how flooded they are, and how many leaks each has below the
-waterline. Anyone can use it for ships within 128 blocks; operators see every ship in the dimension.
+`/seaworthy status` shows flood volume and capacity, submerged leaks, pumps, net flow, effective air lift
+and water carried above the sea. Each leaking compartment lists the approximate world position of its
+deepest submerged opening. Check again after the ship moves or you patch a hole. An opening may have
+zero net flow when the levels have equalized. The command lists up to ten nearest ships within 128 blocks.
+Operators can see the ten nearest in the dimension regardless of distance.
 
 ## Config
 
@@ -70,15 +95,44 @@ waterline. Anyone can use it for ships within 128 blocks; operators see every sh
 ## Testing
 
 `tools/float-check.sh` starts the dev server with Sable, floats a test hull in a real ocean, floods it and checks the
-heights, and exits non-zero if anything is off. It takes about seven minutes, so it isn't part of the normal build.
+heights and repair retention. Set `CREATE_JAR` and `AERONAUTICS_JAR` to the paths of the corresponding NeoForge
+jars to test the powered pump and check for stray water sources. This takes several minutes and runs separately
+from `./gradlew :seaworthy:build`.
 
 ## Known limits
 
-- Floodwater is only drawn on a ship that's leaning less than about 75 degrees. On its side or upside down the water
-  is still there, but isn't drawn.
+- Each basin uses a flat water plane. There are no waves or trapped-air compression. Flooding is simulated on the
+  server. The visible surface is clipped to the hull, including when it rolls onto its side.
+- A wide opening exposes the affected space to the real sea. Repairing it can leave less simulated water than a
+  series of small holes. Older saves with low bulkheads may redistribute water when the single old compartment
+  becomes multiple basins.
 - A part-filled top layer of water counts as dry for players until it's full: full layers are real water, and the
   part-filled one is like air.
 - Hiding the water is drawn by Sable, with its "sub-level water occlusion" client option (on by default). Sable only
   does that with vanilla's terrain renderer, so Seaworthy adds it to Sodium's and to the terrain programs Iris builds
   from a shader pack. Other renderers, such as Embeddium, still show the sea inside hulls, though you can't swim in it.
   A shader pack's own effects that read the water elsewhere, such as reflections drawn later, may still show it.
+
+## Measuring hull performance
+
+Operators can run `/seaworthy fleet` for a dimension-wide count of ships, wet holds, submerged openings,
+net flow and buoyancy samples. The counters cover currently loaded ships since each was loaded. At rest,
+each ship refreshes its water readings every four ticks. A pose change or rebuilt hull forces a fresh sample.
+Physics still applies the forces every step.
+
+Run `FLEET_CHECK=1 mods/seaworthy/tools/float-check.sh` to add 24 boats beside the single-boat test
+in a separate elevated basin. This mode runs three 1,200-tick sprints and checks that all 25 holds stay
+dry and the server reuses samples. Compare times on the same hardware with matching mods.
+
+Run the standalone benchmark from the repository root with JDK 21.
+
+```sh
+mkdir -p build/seaworthy-bench
+javac -d build/seaworthy-bench mods/seaworthy/common/src/main/java/io/github/pirut/seaworthy/hull/*.java mods/seaworthy/tools/HullBenchmark.java
+java -Xms512m -Xmx512m -cp build/seaworthy-bench HullBenchmark
+```
+
+It measures the background scan separately from a flood step and buoyancy rebuild for a 20% full open hold
+with a keel puncture. The steady case reuses a fixed tilt. The rolling case changes tilt on one axis.
+The combined case adds independent pitch so rows no longer project to identical heights.
+Times exclude world sampling, Sable region registration, rendering, and the rest of the game tick.

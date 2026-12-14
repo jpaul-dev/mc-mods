@@ -154,14 +154,24 @@ class HullAnalysisTest {
         }
         clear(g, 1, 2, 3);
         HullAnalysis.Result r = HullAnalysis.analyze(g, 2);
-        assertEquals(1, r.compartments().size());
-        Compartment c = r.compartments().get(0);
-        // The first cells to fill are all west of the bulkhead, until it is topped.
-        int westBelowTop = 3 * 3 * 2; // x 2..4, z 2..4, y 2..3
-        for (int i = 0; i < westBelowTop; i++) assertTrue(g.x(c.cells()[i]) < 5, "cell " + i);
-        // Then the east side's floor.
-        assertTrue(g.x(c.cells()[westBelowTop]) > 5);
-        assertEquals(2, g.y(c.cells()[westBelowTop]));
+        assertEquals(2, r.compartments().size());
+        Compartment west = r.compartments().get(0);
+        Compartment east = r.compartments().get(1);
+        assertEquals(1, west.breaches().size());
+        assertTrue(east.sealed());
+        assertEquals(6, r.spills().size());
+        double[] v = {0, 0};
+        double[][] sea = {{5}, {}};
+        for (int t = 0; t < 1000; t++) {
+            Flooding.advance(r, v, sea, WaterPlane.Up.LEVEL, 9.81, .6, .2);
+            if (t == 10) assertTrue(v[0] > 0 && v[1] == 0);
+            if (v[0] < 18) assertEquals(0, v[1]);
+        }
+        assertEquals(5, west.surface(v[0]), .01);
+        assertEquals(5, east.surface(v[1]), .01);
+        sea[0][0] = Double.NaN;
+        for (int t = 0; t < 1000; t++) Flooding.advance(r, v, sea, WaterPlane.Up.LEVEL, 9.81, .6, .2);
+        assertEquals(18, v[1], .01, "the dry side cannot siphon the other side below the partition");
     }
 
     @Test

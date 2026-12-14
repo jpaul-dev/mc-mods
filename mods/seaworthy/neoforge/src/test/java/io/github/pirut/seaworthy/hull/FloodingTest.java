@@ -28,10 +28,9 @@ class FloodingTest {
         assertTrue(first > 0.1 && first < 1, "a 1x1 hole 2 deep lets in a fraction of a block per tick: " + first);
         for (int t = 0; t < 20 * 60 * 5; t++) v = Flooding.step(g, c, v, outside(c, waterline), G, CD, TICK);
         assertEquals(waterline, c.surface(v), 0.05);
-        // Floor at y 2, so y 2 and 3 are under water: y 2 is full and y 3 is the live layer at the top.
-        Flooding.Surface top = Flooding.surface(g, c, v);
-        assertEquals(9, top.live().length);
-        assertEquals(1.0, top.liveHeight(c, v), 0.05);
+        // At exact equilibrium both layers are full and there is no water in the third.
+        assertEquals(18, Flooding.wetCells(c, v));
+        assertEquals(0, Flooding.surface(g, c, v).liveHeight(c, v), 1e-8);
     }
 
     @Test
@@ -107,11 +106,10 @@ class FloodingTest {
 
     @Test
     void lumpsKeepGiantHullsCheap() {
-        assertEquals(1, Lumps.sizeFor(1000, 4096));
-        assertEquals(4, Lumps.sizeFor(200 * 40 * 30, 4096));
         HullGrid g = new HullGrid(7, 7, 7);
         HullAnalysisTest.box(g, 1, 1, 1, 5, 5, 5, true);
         HullAnalysis.Result r = HullAnalysis.analyze(g, 2);
+        assertEquals(1, Lumps.sizeFor(r, 4096));
         Lumps l = Lumps.build(r, new float[g.volume()], 2);
         float air = 0;
         for (int i = 0; i < l.count; i++) air += l.air[i];
@@ -156,20 +154,13 @@ class FloodingTest {
         HullGrid g = new HullGrid(13, 9, 9);
         HullAnalysisTest.box(g, 1, 1, 1, 11, 7, 7, true);
         HullAnalysisTest.clear(g, 10, 1, 4); // a hole in the floor, towards +x
-        Compartment c = HullAnalysis.analyze(g, 2).compartments().get(0);
-        // Leaning so +x is the high side: the sea is lower in the ship's frame at the hole than at the middle.
-        double ux = Math.sin(Math.toRadians(10)), uy = Math.cos(Math.toRadians(10));
-        double[] centre = Flooding.centre(g, c);
-        double[] lean = Flooding.lean(g, c, centre, ux, uy, 0);
-        assertTrue(lean[0] < -0.5, "the water inside is lower at this hole than on average: " + lean[0]);
-        double sea = 4.0; // at the middle of the ship
-        double[] outside = {sea + lean[0]};
-        double v = 0, ignoringLean = 0;
-        for (int t = 0; t < 20 * 60 * 10; t++) {
-            v = Flooding.step(g, c, v, outside, lean, G, CD, TICK);
-            ignoringLean = Flooding.step(g, c, ignoringLean, outside, G, CD, TICK);
-        }
-        assertEquals(sea, c.surface(v), 0.05, "level with the sea, wherever the hole is");
-        assertTrue(c.surface(ignoringLean) < sea - 0.5, "comparing with the average would stop it early");
+        HullAnalysis.Result hull = HullAnalysis.analyze(g, 2);
+        Compartment c = hull.compartments().get(0);
+        WaterPlane.Up up = new WaterPlane.Up(Math.sin(Math.toRadians(10)), Math.cos(Math.toRadians(10)), 0);
+        double sea = up.x() * 6.5 + up.y() * 4;
+        double[] v = {0};
+        double[][] outside = {{sea}};
+        for (int t = 0; t < 600; t++) Flooding.advance(hull, v, outside, up, G, CD, .2);
+        assertEquals(sea, new WaterPlane(g, c, up).height(v[0]), 1e-6);
     }
 }

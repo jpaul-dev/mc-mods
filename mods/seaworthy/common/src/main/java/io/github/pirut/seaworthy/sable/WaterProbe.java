@@ -1,65 +1,54 @@
 package io.github.pirut.seaworthy.sable;
 
+import io.github.pirut.seaworthy.hull.WaterColumn;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 
-/** Where the real world's water is around a ship. */
-final class WaterProbe {
-    /** How far up to look for the surface from a point under water. */
-    private static final int MAX_DEPTH = 48;
-
+/** A tick-local window onto the water around a hull. Never force-load a chunk at the edge of a ship. */
+final class WaterProbe extends WaterColumn {
     private final Level level;
     private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+    private final LevelChunk[] chunks = new LevelChunk[64];
+    private FluidState lastWet;
+    private int columnTop;
 
     WaterProbe(Level level) {
         this.level = level;
     }
 
-    /**
-     * The height of the water surface above the world point (x, y, z), if that point is in water, else NaN. Flowing
-     * water counts with its real height, so a ship in a river sits in it as deep as the river is.
-     */
-    double surfaceAbove(double x, double y, double z) {
-        pos.set(Mth.floor(x), Mth.floor(y), Mth.floor(z));
-        FluidState fluid = level.getFluidState(pos);
-        if (!fluid.is(FluidTags.WATER)) return Double.NaN;
-        for (int i = 0; i < MAX_DEPTH; i++) {
-            pos.move(0, 1, 0);
-            FluidState above = level.getFluidState(pos);
-            if (!above.is(FluidTags.WATER)) {
-                pos.move(0, -1, 0);
-                return pos.getY() + fluid.getHeight(level, pos);
-            }
-            fluid = above;
-        }
-        return pos.getY() + 1.0;
+    void finishTick() {
+        java.util.Arrays.fill(chunks, null);
     }
 
-    /**
-     * How much of the vertical span from {@code bottom} to {@code top} at (x, z) is under water, 0..1. Looks at the
-     * bottom first, so a lump in the air costs a single block lookup.
-     */
-    double submerged(double x, double bottom, double top, double z) {
-        int bx = Mth.floor(x), bz = Mth.floor(z);
-        pos.set(bx, Mth.floor(bottom), bz);
-        FluidState fluid = level.getFluidState(pos);
-        if (!fluid.is(FluidTags.WATER)) return 0.0;
-        if (top <= bottom) return 1.0;
-        // Deep under water, the common case for a big hull: one more lookup.
-        pos.set(bx, Mth.floor(top), bz);
-        FluidState topFluid = level.getFluidState(pos);
-        if (topFluid.is(FluidTags.WATER) && top - pos.getY() <= topFluid.getHeight(level, pos)) return 1.0;
-        // The surface is somewhere in between.
-        int y0 = Mth.floor(bottom), y1 = Mth.floor(top);
-        double surface = y0 + fluid.getHeight(level, pos.set(bx, y0, bz));
-        for (int y = y0 + 1; y <= y1; y++) {
-            FluidState f = level.getFluidState(pos.set(bx, y, bz));
-            if (!f.is(FluidTags.WATER)) break;
-            surface = y + f.getHeight(level, pos);
+    @Override
+    protected boolean wet(int x, int y, int z) {
+        int cx = x >> 4, cz = z >> 4;
+        int slot = (cx & 7) | ((cz & 7) << 3);
+        LevelChunk chunk = chunks[slot];
+        if (chunk == null || chunk.getPos().x != cx || chunk.getPos().z != cz) {
+            chunk = level.getChunkSource().getChunkNow(cx, cz);
+            if (chunk == null) return false;
+            chunks[slot] = chunk;
         }
-        return Mth.clamp((surface - bottom) / (top - bottom), 0.0, 1.0);
+        // WORLD_SURFACE includes every non-air block, including flowing and waterlogged blocks.
+        columnTop = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
+        if (y > columnTop) return false;
+        FluidState state = chunk.getFluidState(pos.set(x, y, z));
+        if (state.isEmpty() || !state.is(FluidTags.WATER)) return false;
+        lastWet = state;
+        return true;
+    }
+
+    @Override
+    protected double height(int x, int y, int z) {
+        // Vanilla flowing fluids only consult the block above to see whether the column continues.
+        if (y == columnTop && (lastWet.getType() == Fluids.WATER || lastWet.getType() == Fluids.FLOWING_WATER))
+            return lastWet.getOwnHeight();
+        return lastWet.getHeight(level, pos.set(x, y, z));
     }
 }

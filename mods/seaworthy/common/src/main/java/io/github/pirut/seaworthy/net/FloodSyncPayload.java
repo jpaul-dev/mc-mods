@@ -5,41 +5,42 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
-/**
- * How much water is in each compartment of a ship, from the server. Players' games work out the compartments
- * themselves from the ship's blocks; this keeps their water levels in step with the server's.
- *
- * @param ship    the sub-level
- * @param anchors per compartment, the plot position ({@code BlockPos.asLong}) of one of its cells
- * @param volumes per compartment, its water in blocks
- */
-public record FloodSyncPayload(UUID ship, long[] anchors, float[] volumes) implements CustomPacketPayload {
-    public static final Type<FloodSyncPayload> TYPE = new Type<>(Seaworthy.id("flood"));
-    private static final int MAX_ENTRIES = 4096;
+/** Server measurements. Anchors are plot coordinates so clients never depend on scan order. */
+public record FloodSyncPayload(UUID ship, List<Reading> readings) implements CustomPacketPayload {
+    public record Reading(long anchor, float volume, int leaks, int pumps, float netRate) {}
+
+    public static final Type<FloodSyncPayload> TYPE = new Type<>(Seaworthy.id("flood_v2"));
+    public static final int MAX_ENTRIES = 4096;
 
     public static final StreamCodec<FriendlyByteBuf, FloodSyncPayload> CODEC = StreamCodec.of(
             (buf, p) -> {
                 buf.writeUUID(p.ship);
-                int n = Math.min(p.anchors.length, MAX_ENTRIES);
-                buf.writeVarInt(n);
-                for (int i = 0; i < n; i++) {
-                    buf.writeLong(p.anchors[i]);
-                    buf.writeFloat(p.volumes[i]);
+                buf.writeVarInt(p.readings.size());
+                for (Reading r : p.readings) {
+                    buf.writeLong(r.anchor);
+                    buf.writeFloat(r.volume);
+                    buf.writeVarInt(r.leaks);
+                    buf.writeVarInt(r.pumps);
+                    buf.writeFloat(r.netRate);
                 }
             },
             buf -> {
                 UUID ship = buf.readUUID();
                 int n = buf.readVarInt();
-                if (n < 0 || n > MAX_ENTRIES) throw new IllegalArgumentException("too many compartments: " + n);
-                long[] anchors = new long[n];
-                float[] volumes = new float[n];
+                if (n < 0 || n > MAX_ENTRIES) throw new IllegalArgumentException("Invalid compartment count: " + n);
+                List<Reading> readings = new ArrayList<>(n);
                 for (int i = 0; i < n; i++) {
-                    anchors[i] = buf.readLong();
-                    volumes[i] = buf.readFloat();
+                    Reading r = new Reading(buf.readLong(), buf.readFloat(), buf.readVarInt(), buf.readVarInt(), buf.readFloat());
+                    if (!Float.isFinite(r.volume) || !Float.isFinite(r.netRate) || r.volume < 0 || r.leaks < 0 || r.pumps < 0) {
+                        throw new IllegalArgumentException("Invalid flood reading");
+                    }
+                    readings.add(r);
                 }
-                return new FloodSyncPayload(ship, anchors, volumes);
+                return new FloodSyncPayload(ship, readings);
             });
 
     @Override

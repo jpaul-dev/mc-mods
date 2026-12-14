@@ -4,6 +4,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.ClientSubLevel;
+import io.github.pirut.seaworthy.hull.WaterSection;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -30,9 +31,6 @@ import org.joml.Vector3d;
 public final class FloodRenderer {
     private static final ResourceLocation WATER = ResourceLocation.withDefaultNamespace("block/water_still");
     private static final int ALPHA = 0xC0;
-    /** How upright a ship has to be (the cosine of its lean) for its water to be drawn. */
-    private static final double MIN_UPRIGHT = 0.25;
-
     private FloodRenderer() {
     }
 
@@ -46,7 +44,7 @@ public final class FloodRenderer {
         ClientLevel level = mc.level;
         if (level == null) return;
         ShipTracker tracker = ShipTracker.of(level);
-        if (tracker == null) return;
+        if (tracker == null || !tracker.hasVisibleWater()) return;
 
         TextureAtlasSprite sprite = mc.getTextureAtlas(InventoryMenu.BLOCK_ATLAS).apply(WATER);
         RenderType type = RenderType.entityTranslucent(InventoryMenu.BLOCK_ATLAS);
@@ -57,13 +55,11 @@ public final class FloodRenderer {
         // matrix) or still to be, so apply it only if it isn't.
         Matrix4f m = RenderSystem.getModelViewMatrix().equals(new Matrix4f(), 1e-5f) ? new Matrix4f(view) : new Matrix4f();
         float u0 = sprite.getU0(), u1 = sprite.getU1(), v0 = sprite.getV0(), v1 = sprite.getV1();
-        Vector3d[] corner = {new Vector3d(), new Vector3d(), new Vector3d(), new Vector3d()};
-        Vector3d up = new Vector3d();
+        Vector3d[] corners = new Vector3d[6];
+        for (int i = 0; i < corners.length; i++) corners[i] = new Vector3d();
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-        boolean[] any = {false};
-
         tracker.forEachHull(hull -> {
-            if (!(hull.subLevel() instanceof ClientSubLevel subLevel) || subLevel.isRemoved()) return;
+            if (!hull.hasSurface() || !(hull.subLevel() instanceof ClientSubLevel subLevel) || subLevel.isRemoved()) return;
             Pose3dc pose = subLevel.renderPose(partialTick);
             Vector3d centre = pose.transformPosition(new Vector3d(subLevel.getPlot().getBoundingBox().minX(),
                     subLevel.getPlot().getBoundingBox().minY(), subLevel.getPlot().getBoundingBox().minZ()));
@@ -71,35 +67,29 @@ public final class FloodRenderer {
             at.set(centre.x, centre.y, centre.z);
             int tint = BiomeColors.getAverageWaterColor(level, at);
             int r = (tint >> 16) & 0xFF, g = (tint >> 8) & 0xFF, b = tint & 0xFF;
-            // The water lies flat in the world, not the ship. On its side or upside down it has no simple surface to draw.
-            pose.orientation().transformInverse(up.set(0, 1, 0));
-            if (up.y < MIN_UPRIGHT) return;
-            double sx = -up.x / up.y, sz = -up.z / up.y;
-            float nx = 0, ny = 1, nz = 0;
-
-            hull.surface((x, y, z, height, cx, cz, ceiling) -> {
-                double top = y + height;
-                pose.transformPosition(corner[0].set(x, flat(top, x, z, cx, cz, sx, sz, ceiling), z));
-                pose.transformPosition(corner[1].set(x, flat(top, x, z + 1, cx, cz, sx, sz, ceiling), z + 1));
-                pose.transformPosition(corner[2].set(x + 1, flat(top, x + 1, z + 1, cx, cz, sx, sz, ceiling), z + 1));
-                pose.transformPosition(corner[3].set(x + 1, flat(top, x + 1, z, cx, cz, sx, sz, ceiling), z));
-                Vector3d c0 = corner[0];
-                at.set(c0.x + 0.5 * (corner[2].x - c0.x), c0.y + 0.5 * (corner[2].y - c0.y) + 0.5, c0.z + 0.5 * (corner[2].z - c0.z));
+            WaterSection section = new WaterSection(hull.surfaceUp());
+            hull.surface((x, y, z, height) -> {
+                int count = section.cut(height);
+                if (count < 3) return;
+                for (int i = 0; i < count; i++) {
+                    double[] p = section.corner(i);
+                    pose.transformPosition(corners[i].set(x + .5 + p[0], y + .5 + p[1], z + .5 + p[2]));
+                }
+                at.set(corners[0].x, corners[0].y + .1, corners[0].z);
                 int light = LevelRenderer.getLightColor(level, at);
-                // One quad: this render type doesn't cull, so it shows from below the surface too.
-                vertex(out, m, corner[0], cam, r, g, b, u0, v0, light, nx, ny, nz);
-                vertex(out, m, corner[1], cam, r, g, b, u0, v1, light, nx, ny, nz);
-                vertex(out, m, corner[2], cam, r, g, b, u1, v1, light, nx, ny, nz);
-                vertex(out, m, corner[3], cam, r, g, b, u1, v0, light, nx, ny, nz);
-                any[0] = true;
+                // A plane cuts a cube in three to six vertices. Emit one or two quads, repeating
+                // the last vertex for a triangle so no water protrudes through the floor or wall.
+                for (int first = 1; first < count - 1; first += 2) {
+                    for (int j = 0; j < 4; j++) {
+                        int i = j == 0 ? 0 : Math.min(count - 1, first + j - 1);
+                        float u = u0 + (u1 - u0) * (float) section.u(i);
+                        float v = v0 + (v1 - v0) * (float) section.v(i);
+                        vertex(out, m, corners[i], cam, r, g, b, u, v, light, 0, 1, 0);
+                    }
+                }
             });
         });
-        if (any[0]) buffers.endBatch(type);
-    }
-
-    /** The height in the ship of the flat water at (x, z), given its height at the middle of the surface. */
-    private static double flat(double top, double x, double z, double cx, double cz, double sx, double sz, int ceiling) {
-        return Math.min(ceiling, top + sx * (x - cx) + sz * (z - cz));
+        buffers.endBatch(type);
     }
 
     private static void vertex(VertexConsumer out, Matrix4f m, Vector3d p, Vec3 cam, int r, int g, int b,

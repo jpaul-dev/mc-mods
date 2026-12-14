@@ -17,12 +17,15 @@ import java.util.List;
  * compartment behind it fills over time. A gap wider than that is open water, as it would be in real life.
  */
 public final class HullAnalysis {
-    private static final int UNSET = Integer.MAX_VALUE;
 
     private HullAnalysis() {
     }
 
-    public record Result(HullGrid grid, boolean[] outside, int[] compartmentOf, List<Compartment> compartments) {
+    /** Open horizontal face over an internal partition. Each face occurs once, in either direction. */
+    public record Spill(int a, int b, Breach face) {}
+
+    public record Result(HullGrid grid, boolean[] outside, int[] compartmentOf, List<Compartment> compartments,
+                         List<Spill> spills) {
         public boolean inside(int i) {
             return compartmentOf[i] >= 0;
         }
@@ -58,61 +61,89 @@ public final class HullAnalysis {
             }
         }
 
-        // 2. Holes that touch the sea are part of the sea too, but the space behind a hole is not: water only gets
-        //    into a hole cell by passing straight through it, along its normal.
-        head = 0;
-        tail = 0;
-        for (int i = 0; i < n; i++) if (outside[i]) queue[tail++] = i;
-        while (head < tail) {
-            int c = queue[head++];
+        // Only the mouth of a puncture belongs to the sea. Following the normal indefinitely
+        // also eats the entire interior of a one- or two-wide pontoon. A straight tunnel open
+        // at both ends, on the other hand, is outside all the way through.
+        for (int q = 0; q < tail; q++) {
+            int c = queue[q];
             for (int d = 1; d < 6; d++) {
-                int nb = grid.neighbour(c, d);
-                if (nb < 0 || outside[nb] || hole[nb] != axis(d) || !grid.open(c, nb, d)) continue;
-                outside[nb] = true;
-                queue[tail++] = nb;
-            }
-        }
-
-        // 3. Compartments: connected open spaces inside.
-        int[] compartmentOf = new int[n];
-        Arrays.fill(compartmentOf, -1);
-        List<int[]> members = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            if (grid.solid(i) || outside[i] || compartmentOf[i] >= 0) continue;
-            int id = members.size();
-            head = 0;
-            tail = 0;
-            compartmentOf[i] = id;
-            queue[tail++] = i;
-            while (head < tail) {
-                int c = queue[head++];
-                for (int d = 0; d < 6; d++) {
-                    int nb = grid.neighbour(c, d);
-                    if (nb < 0 || compartmentOf[nb] >= 0 || outside[nb] || !grid.open(c, nb, d)) continue;
-                    compartmentOf[nb] = id;
-                    queue[tail++] = nb;
+                int mouth = grid.neighbour(c, d);
+                if (mouth < 0 || outside[mouth] || hole[mouth] != axis(d) || !grid.open(c, mouth, d)) continue;
+                outside[mouth] = true;
+                int end = mouth;
+                while (true) {
+                    int next = grid.neighbour(end, d);
+                    if (next < 0 || !grid.open(end, next, d)) break;
+                    if (outside[next]) {
+                        while (end != mouth) {
+                            outside[end] = true;
+                            end = grid.neighbour(end, d ^ 1);
+                        }
+                        break;
+                    }
+                    if (hole[next] != axis(d)) break;
+                    end = next;
                 }
             }
-            members.add(Arrays.copyOf(queue, tail));
         }
 
-        // 4. Breaches, then each compartment's fill order.
-        int[] key = new int[n];
-        Arrays.fill(key, UNSET);
+        // Grow basins one horizontal slice at a time. A cell directly above an open cell drains into
+        // the same basin. Extend those seeds sideways together, then start basins for isolated floors.
+        // This keeps both sides of a low partition independent even with an open deck or multiple leaks.
+        int[] ids = new int[n];
+        Arrays.fill(ids, -1);
+        List<IntList> members = new ArrayList<>();
+        int stride = grid.sx * grid.sz;
+        // All open border cells were seeded as sea. Interior cells therefore have six valid neighbours.
+        int[] step = {-stride, stride, -grid.sx, grid.sx, -1, 1};
+        for (int start = stride; start < n - stride; start += stride) {
+            tail = 0;
+            for (int i = start; i < start + stride; i++) {
+                if (outside[i] || ids[i - stride] < 0 || !grid.open(i, i - stride, 0)) continue;
+                ids[i] = ids[i - stride];
+                queue[tail++] = i;
+            }
+            spread(grid, outside, ids, queue, step, tail);
+            for (int i = start; i < start + stride; i++) {
+                if (grid.solid(i) || outside[i]) continue;
+                if (ids[i] < 0) {
+                    ids[i] = members.size();
+                    members.add(new IntList());
+                    queue[0] = i;
+                    spread(grid, outside, ids, queue, step, 1);
+                }
+                members.get(ids[i]).add(i);
+            }
+        }
+
+        List<Spill> spills = new ArrayList<>();
         List<Compartment> compartments = new ArrayList<>(members.size());
         for (int id = 0; id < members.size(); id++) {
-            int[] cells = members.get(id);
+            int[] cells = members.get(id).toArray();
             List<Breach> breaches = new ArrayList<>();
             for (int c : cells) {
                 for (int d = 0; d < 6; d++) {
-                    int nb = grid.neighbour(c, d);
-                    if (nb >= 0 && outside[nb] && grid.open(c, nb, d)) breaches.add(new Breach(c, nb, d));
+                    int nb = c + step[d];
+                    if (!grid.open(c, nb, d)) continue;
+                    if (outside[nb]) breaches.add(new Breach(c, nb, d));
+                    else if (ids[nb] > id) spills.add(new Spill(id, ids[nb], new Breach(c, nb, d)));
                 }
             }
-            compartments.add(fillOrder(grid, cells, breaches, compartmentOf, id, key));
+            compartments.add(group(grid, cells, breaches));
         }
+        return new Result(grid, outside, ids, List.copyOf(compartments), List.copyOf(spills));
+    }
 
-        return new Result(grid, outside, compartmentOf, List.copyOf(compartments));
+    private static void spread(HullGrid grid, boolean[] outside, int[] ids, int[] queue, int[] step, int tail) {
+        for (int head = 0; head < tail; head++) {
+            int c = queue[head];
+            for (int d = 2; d < 6; d++) {
+                int nb = c + step[d];
+                if (ids[nb] >= 0 || outside[nb] || !grid.open(c, nb, d)) continue;
+                ids[nb] = ids[c];
+                queue[tail++] = nb;
+            }
+        }
     }
 
     /**
@@ -127,8 +158,8 @@ public final class HullAnalysis {
         byte[] normal = new byte[n];
         java.util.Arrays.fill(normal, (byte) -1);
         if (width <= 0) return normal;
-        int[][] gap = new int[3][n];
-        for (int[] g : gap) java.util.Arrays.fill(g, Integer.MAX_VALUE);
+        byte[][] gap = new byte[3][n];
+        for (byte[] g : gap) Arrays.fill(g, Byte.MAX_VALUE);
         for (int y = 0; y < grid.sy; y++)
             for (int z = 0; z < grid.sz; z++) gapLine(grid, gap[0], grid.sx, i -> grid.index(i, 0, 0), grid.index(0, y, z));
         for (int x = 0; x < grid.sx; x++)
@@ -148,14 +179,15 @@ public final class HullAnalysis {
     }
 
     /** Fills {@code gap} along one line with the length of the run of open cells each cell is in, if walled at both ends. */
-    private static void gapLine(HullGrid grid, int[] gap, int length, java.util.function.IntUnaryOperator offset, int base) {
+    private static void gapLine(HullGrid grid, byte[] gap, int length, java.util.function.IntUnaryOperator offset, int base) {
         int last = -1; // position of the last wall on this line
         for (int p = 0; p <= length; p++) {
             boolean wall = p < length && grid.wall(base + offset.applyAsInt(p));
             if (p < length && !wall) continue;
             int run = p - last - 1;
-            if (last >= 0 && p < length && run > 0) {
-                for (int q = last + 1; q < p; q++) gap[base + offset.applyAsInt(q)] = run;
+            // Configured widths are 0..4. Longer spans only need to compare wider than the hole.
+            if (last >= 0 && p < length && run > 0 && run < Byte.MAX_VALUE) {
+                for (int q = last + 1; q < p; q++) gap[base + offset.applyAsInt(q)] = (byte) run;
             }
             last = p;
         }
@@ -165,88 +197,26 @@ public final class HullAnalysis {
         return direction < 2 ? 1 : direction < 4 ? 2 : 0;
     }
 
-    /**
-     * Orders a compartment's cells the way water fills it. Each cell's key is the highest cell on the lowest path
-     * from a breach to it (a priority flood); cells then fill by key, and by height within a key.
-     */
-    private static Compartment fillOrder(HullGrid grid, int[] cells, List<Breach> breaches, int[] compartmentOf,
-                                         int id, int[] key) {
-        int anchor = Integer.MAX_VALUE;
-        for (int c : cells) anchor = Math.min(anchor, c);
-
-        if (breaches.isEmpty()) {
-            // Sealed: water never gets in, so the order only matters for counting. Bottom up.
-            int[] order = sortByKeyThenY(grid, cells, c -> grid.y(c), c -> grid.y(c));
-            return group(grid, anchor, order, breaches);
-        }
-
-        // Bucket queue on key (grid heights are small).
-        int levels = grid.sy + 1;
-        IntList[] buckets = new IntList[levels];
-        for (Breach b : breaches) {
-            int c = b.inside();
-            int k = grid.y(c);
-            if (k < key[c]) {
-                key[c] = k;
-                bucket(buckets, k).add(c);
-            }
-        }
-        for (int level = 0; level < levels; level++) {
-            IntList bucket = buckets[level];
-            if (bucket == null) continue;
-            for (int bi = 0; bi < bucket.size; bi++) { // grows while we walk it
-                int c = bucket.data[bi];
-                if (key[c] != level) continue; // stale entry
-                for (int d = 0; d < 6; d++) {
-                    int nb = grid.neighbour(c, d);
-                    if (nb < 0 || compartmentOf[nb] != id || !grid.open(c, nb, d)) continue;
-                    int k = Math.max(level, grid.y(nb));
-                    if (k < key[nb]) {
-                        key[nb] = k;
-                        bucket(buckets, k).add(nb);
-                    }
-                }
-            }
-        }
-        int[] order = sortByKeyThenY(grid, cells, c -> key[c] == UNSET ? grid.sy : key[c], grid::y);
-        return group(grid, anchor, order, breaches);
-    }
-
-    private static int[] sortByKeyThenY(HullGrid grid, int[] cells, java.util.function.IntUnaryOperator keyOf,
-                                        java.util.function.IntUnaryOperator yOf) {
-        int levels = grid.sy + 1;
-        // Counting sort on (key, y): key and y are both 0..sy.
-        int[] count = new int[levels * levels + 1];
-        for (int c : cells) count[keyOf.applyAsInt(c) * levels + yOf.applyAsInt(c) + 1]++;
-        for (int i = 1; i < count.length; i++) count[i] += count[i - 1];
-        int[] order = new int[cells.length];
-        int[] cells2 = cells.clone();
-        Arrays.sort(cells2); // deterministic order within a run, so server and client agree
-        for (int c : cells2) order[count[keyOf.applyAsInt(c) * levels + yOf.applyAsInt(c)]++] = c;
-        return order;
-    }
-
-    private static Compartment group(HullGrid grid, int anchor, int[] order, List<Breach> breaches) {
+    private static Compartment group(HullGrid grid, int[] cells, List<Breach> breaches) {
         IntList starts = new IntList();
         IntList ys = new IntList();
-        int lastY = Integer.MIN_VALUE;
-        for (int i = 0; i < order.length; i++) {
-            int y = grid.y(order[i]);
-            // A new run whenever the height changes. Within a key heights only go up, so two runs at the same
-            // height always have a different height between them.
+        int lastY = -1;
+        for (int i = 0; i < cells.length; i++) {
+            int y = grid.y(cells[i]);
             if (y != lastY) {
                 starts.add(i);
                 ys.add(y);
                 lastY = y;
             }
         }
-        return new Compartment(anchor, order, starts.toArray(), ys.toArray(), List.copyOf(breaches));
-    }
-
-    private static IntList bucket(IntList[] buckets, int k) {
-        IntList b = buckets[k];
-        if (b == null) buckets[k] = b = new IntList();
-        return b;
+        double[] capacity = new double[starts.size + 1];
+        for (int layer = 0; layer < starts.size; layer++) {
+            double sum = capacity[layer];
+            int end = layer + 1 < starts.size ? starts.data[layer + 1] : cells.length;
+            for (int i = starts.data[layer]; i < end; i++) sum += grid.air(cells[i]);
+            capacity[layer + 1] = sum;
+        }
+        return new Compartment(cells[0], cells, starts.toArray(), ys.toArray(), capacity, List.copyOf(breaches));
     }
 
     static final class IntList {
