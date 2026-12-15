@@ -39,4 +39,29 @@ class SurfaceFlightBoundsTest {
             assertEquals(high, country.highestSurface(cx, cz));
         }
     }
+
+    @Test void undergroundAndZoomBoundsStayDistinctWhenTheGeneratorAddsATower() {
+        var tower = new SurfacePacketFixtures.Country(0) {
+            @Override protected int extraColumnTop(int cx, int cz) {
+                return cx == -1 && cz == 2 ? 891 : Integer.MIN_VALUE;
+            }
+        };
+        assertEquals(891, tower.highestSurface(-1, 2));
+        assertFalse(tower.isPureSky(-1, 891 >> 4, 2));
+        assertTrue(tower.isPureSky(-1, (891 >> 4) + 1, 2));
+        assertTrue(tower.isPureSky(0, 891 >> 4, 2));
+        assertEquals(new SurfacePacketFixtures.Country(0).lowestGround(-1, 2), tower.lowestGround(-1, 2));
+        assertTrue(tower.allowsLanding(-1, 32));
+    }
+
+    @Test void landingAvoidsEnclosedGroundEvenAtTheCoast() {
+        for (int h : new int[]{25, 90}) {
+            var enclosed = new SurfacePacketFixtures.Country(0) {
+                @Override public boolean allowsLanding(int x, int z) { return x >= 16; }
+                @Override protected void ground(int x, int z, int[] out) { out[0] = h; out[1] = DRY; }
+            };
+            int[] at = io.github.pirut.chunks3.CubicEvents.landing(enclosed, new int[]{0, 0}, 64, false);
+            assertTrue(enclosed.allowsLanding(at[0], at[1]));
+        }
+    }
 }
