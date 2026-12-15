@@ -54,6 +54,16 @@ class SurfaceFlightBoundsTest {
         assertTrue(tower.allowsLanding(-1, 32));
     }
 
+    @Test void lowCoastalEnclosureCanExtendPastTheFirst256Blocks() {
+        var enclosed = new SurfacePacketFixtures.Country(0) {
+            @Override public boolean allowsLanding(int x, int z) { return Math.max(Math.abs(x), Math.abs(z)) > 300; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = seaLevel() + 1; out[1] = DRY; }
+        };
+        int[] at = io.github.pirut.chunks3.CubicEvents.landing(enclosed, new int[]{0, 0}, 512, true);
+        assertTrue(enclosed.allowsLanding(at[0], at[1]));
+        assertTrue(Math.max(Math.abs(at[0]), Math.abs(at[1])) <= 512);
+    }
+
     @Test void landingAvoidsEnclosedGroundEvenAtTheCoast() {
         for (int h : new int[]{25, 90}) {
             var enclosed = new SurfacePacketFixtures.Country(0) {
