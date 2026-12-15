@@ -39,4 +39,63 @@ class SurfaceFlightBoundsTest {
             assertEquals(high, country.highestSurface(cx, cz));
         }
     }
+
+    @Test void undergroundAndZoomBoundsStayDistinctWhenTheGeneratorAddsATower() {
+        var tower = new SurfacePacketFixtures.Country(0) {
+            @Override protected int extraColumnTop(int cx, int cz) {
+                return cx == -1 && cz == 2 ? 891 : Integer.MIN_VALUE;
+            }
+        };
+        assertEquals(891, tower.highestSurface(-1, 2));
+        assertFalse(tower.isPureSky(-1, 891 >> 4, 2));
+        assertTrue(tower.isPureSky(-1, (891 >> 4) + 1, 2));
+        assertTrue(tower.isPureSky(0, 891 >> 4, 2));
+        assertEquals(new SurfacePacketFixtures.Country(0).lowestGround(-1, 2), tower.lowestGround(-1, 2));
+        assertTrue(tower.allowsLanding(-1, 32));
+    }
+
+    @Test void probesSkipPlacementDataButTreeRootsUseIt() {
+        var country = new SurfacePacketFixtures.Country(4) {
+            @Override protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
+                throw new AssertionError("placement requested");
+            }
+        };
+        assertNotNull(country.biome(0, 200, 0));
+        assertNotNull(country.findBiome(b -> true, net.minecraft.core.BlockPos.ZERO, 16, 4));
+        assertEquals(country.skyTopY(0, 0), country.zoomRayTopY(0, 0));
+        assertThrows(AssertionError.class, () -> country.treeCoverAt(0, 0, 12, 0));
+    }
+
+    @Test void enclosedLandingHoldsTheRoofOnlyWhenTheSearchRunsOutOfGround() {
+        var enclosed = new SurfacePacketFixtures.Country(0) {
+            @Override public boolean allowsLanding(int x, int z) { return x >= 16; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = 90; out[1] = DRY; }
+            @Override public int skyTopY(int x, int z) { return 891; }
+        };
+        for (int reach : new int[]{0, 8, 64}) {
+            int[] at = io.github.pirut.chunks3.CubicEvents.landing(enclosed, new int[]{0, 0}, reach, false);
+            assertEquals(reach < 16 ? 891 : 90, enclosed.landingY(at[0], at[1]));
+        }
+    }
+
+    @Test void lowCoastalEnclosureCanExtendPastTheFirst256Blocks() {
+        var enclosed = new SurfacePacketFixtures.Country(0) {
+            @Override public boolean allowsLanding(int x, int z) { return Math.max(Math.abs(x), Math.abs(z)) > 300; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = seaLevel() + 1; out[1] = DRY; }
+        };
+        int[] at = io.github.pirut.chunks3.CubicEvents.landing(enclosed, new int[]{0, 0}, 512, true);
+        assertTrue(enclosed.allowsLanding(at[0], at[1]));
+        assertTrue(Math.max(Math.abs(at[0]), Math.abs(at[1])) <= 512);
+    }
+
+    @Test void landingAvoidsEnclosedGroundEvenAtTheCoast() {
+        for (int h : new int[]{25, 90}) {
+            var enclosed = new SurfacePacketFixtures.Country(0) {
+                @Override public boolean allowsLanding(int x, int z) { return x >= 16; }
+                @Override protected void ground(int x, int z, int[] out) { out[0] = h; out[1] = DRY; }
+            };
+            int[] at = io.github.pirut.chunks3.CubicEvents.landing(enclosed, new int[]{0, 0}, 64, false);
+            assertTrue(enclosed.allowsLanding(at[0], at[1]));
+        }
+    }
 }
