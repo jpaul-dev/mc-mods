@@ -155,6 +155,11 @@ public abstract class SurfaceGenerator implements CubeGenerator {
     /** The cover of a column, from its ground, water and slope (summed block steps across it). */
     protected abstract Surface surface(int x, int z, int ground, int water, int slope);
 
+    /** Cover for generated columns and tree roots. Biome searches need only the underlying surface. */
+    protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
+        return surface(x, z, ground, water, slope);
+    }
+
     /** The same for a far level's voxel centre; levels with big voxels may use coarser, cheaper data. */
     protected Surface farSurface(int level, int x, int z, int ground, int water, int slope) { return surface(x, z, ground, water, slope); }
 
@@ -196,7 +201,7 @@ public abstract class SurfaceGenerator implements CubeGenerator {
         for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
             int i = (dz + 1) * 18 + dx + 1, y = height[i];
             int slope = Math.abs(height[i + 1] - height[i - 1]) + Math.abs(height[i + 18] - height[i - 18]);
-            surface[dz * 16 + dx] = surface(x0 + dx, z0 + dz, y, water[i], slope);
+            surface[dz * 16 + dx] = placementSurface(x0 + dx, z0 + dz, y, water[i], slope);
             layers[dz * 16 + dx] = layers(x0 + dx, z0 + dz);
         }
     }
@@ -523,10 +528,18 @@ public abstract class SurfaceGenerator implements CubeGenerator {
 
     /** A column's cover, from the cube column cache when it holds the column. */
     final Surface coverAt(int x, int z, int ground, int water) {
+        return coverAt(x, z, ground, water, false);
+    }
+
+    final Surface treeCoverAt(int x, int z, int ground, int water) {
+        return coverAt(x, z, ground, water, true);
+    }
+
+    private Surface coverAt(int x, int z, int ground, int water, boolean placement) {
         Column cached = columns.get(columnKey(x >> 4, z >> 4));
         if (cached != null) return cached.surface[(z & 15) * 16 + (x & 15)];
         int slope = Math.abs(surfaceY(x + 1, z) - surfaceY(x - 1, z)) + Math.abs(surfaceY(x, z + 1) - surfaceY(x, z - 1));
-        return surface(x, z, ground, water, slope);
+        return placement ? placementSurface(x, z, ground, water, slope) : surface(x, z, ground, water, slope);
     }
 
     /** Whether trees grow in a column (the same rule tree placement uses), for callers outside generation. */

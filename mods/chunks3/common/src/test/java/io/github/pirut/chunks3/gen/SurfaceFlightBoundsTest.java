@@ -54,6 +54,30 @@ class SurfaceFlightBoundsTest {
         assertTrue(tower.allowsLanding(-1, 32));
     }
 
+    @Test void probesSkipPlacementDataButTreeRootsUseIt() {
+        var country = new SurfacePacketFixtures.Country(4) {
+            @Override protected Surface placementSurface(int x, int z, int ground, int water, int slope) {
+                throw new AssertionError("placement requested");
+            }
+        };
+        assertNotNull(country.biome(0, 200, 0));
+        assertNotNull(country.findBiome(b -> true, net.minecraft.core.BlockPos.ZERO, 16, 4));
+        assertEquals(country.skyTopY(0, 0), country.zoomRayTopY(0, 0));
+        assertThrows(AssertionError.class, () -> country.treeCoverAt(0, 0, 12, 0));
+    }
+
+    @Test void enclosedLandingHoldsTheRoofOnlyWhenTheSearchRunsOutOfGround() {
+        var enclosed = new SurfacePacketFixtures.Country(0) {
+            @Override public boolean allowsLanding(int x, int z) { return x >= 16; }
+            @Override protected void ground(int x, int z, int[] out) { out[0] = 90; out[1] = DRY; }
+            @Override public int skyTopY(int x, int z) { return 891; }
+        };
+        for (int reach : new int[]{0, 8, 64}) {
+            int[] at = io.github.pirut.chunks3.CubicEvents.landing(enclosed, new int[]{0, 0}, reach, false);
+            assertEquals(reach < 16 ? 891 : 90, enclosed.landingY(at[0], at[1]));
+        }
+    }
+
     @Test void lowCoastalEnclosureCanExtendPastTheFirst256Blocks() {
         var enclosed = new SurfacePacketFixtures.Country(0) {
             @Override public boolean allowsLanding(int x, int z) { return Math.max(Math.abs(x), Math.abs(z)) > 300; }
