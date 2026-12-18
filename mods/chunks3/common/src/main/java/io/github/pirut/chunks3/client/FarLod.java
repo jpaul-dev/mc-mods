@@ -74,6 +74,7 @@ public final class FarLod {
     private static int deepenClipWas;
     private static boolean failed;
     private static int drawnFrom, gameDepth, waterFrom, waterDepth, previousActive;
+    private static final WaterStencilSwap waterStencil = new WaterStencilSwap();
     private static final State saved = new State();
     private static final int[] previous2d = new int[8];
 
@@ -684,6 +685,7 @@ public final class FarLod {
 
         // The pack's water then tests and writes that instead of the game's depth.
         GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, waterFrom);
+        waterStencil.detach();
         GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, scratch, 0);
         GL20C.glUseProgram(program);
         unbind(SCRATCH_UNIT);
@@ -703,6 +705,7 @@ public final class FarLod {
     static void endWater(Matrix4fc modelView, @Nullable io.github.pirut.chunks3.VerticalView heights, double cameraY, Runnable water) {
         GlStateManager._glBindFramebuffer(GL30C.GL_DRAW_FRAMEBUFFER, waterFrom);
         GL30C.glFramebufferTexture2D(GL30C.GL_DRAW_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT, GL11C.GL_TEXTURE_2D, waterDepth, 0);
+        waterStencil.restore();
         saved.save();
         boolean[] colourMask = colourMask();
 
